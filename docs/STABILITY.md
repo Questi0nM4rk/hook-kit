@@ -24,13 +24,13 @@ export function cmd(command: string, ...sub: string[]): CommandRuleBuilder;
 ### EXPERIMENTAL
 
 ```ts
-/** @experimental @since 1.0.0 — may change in 1.x with one-release deprecation */
-export function coverageReport(...): Promise<CoverageReport>;
+/** @experimental @since 0.9.0 — may change in any minor with one-release deprecation */
+export function escalate(...): Terminal | null;
 ```
 
 - **Promise:** subject to breaking change in any minor release. Such a change WILL get a one-release deprecation cycle (see below) — but the cycle is one minor version, not one major version. Patch releases will not break EXPERIMENTAL exports.
 - **When to use them:** when you accept the looser stability contract for early access to the API. EXPERIMENTAL exports are usually labelled when downstream feedback could reshape them — shipping them gets the feedback, but consumers should expect to revisit their integration sooner than they would for STABLE.
-- **Current EXPERIMENTAL surface (1.0.0):** none. First entries land in a later 1.x minor (`SqliteStateStore`'s schema details; `coverageReport`, conflict detection, snapshot harness).
+- **Current EXPERIMENTAL surface (0.9.0):** the security-uncertainty knobs (`SecurityOptions`, `STRICT_BUT_ASKS`, `STRICT_DENY`, `EscalationDecision`, `EngineUnavailablePolicy`, `escalate`, `isUncertaintyDecision`), the `allowOnly` and `protectPath` builders, `DecisionEventRecord.reasonKind`, and the JSONL decision log (`jsonlDecisionLog`, `HOOK_KIT_DECISION_LOG`). They carry `@experimental @since 0.9.0` in code and stay EXPERIMENTAL until promoted here; see [`v1.0-exports.md`](./v1.0-exports.md) for the full table.
 
 ### INTERNAL
 

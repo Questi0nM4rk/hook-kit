@@ -783,7 +783,14 @@ The design assumes the following. If any of them changes, revisit the noted area
 
 ## Considered Future Additions
 
-> Subject to the v1.0 roadmap. The DecisionObserver API, the spec'd extension contracts (`ADAPTERS.md`, `ESCALATION.md`, `STATE.md`), production primitives (SqliteStateStore, benches, integrity helpers), additional builders (`env`/`subshell`/`regex`/`frequency`), and the testing-SDK analytics (`coverageReport`, conflict detection, snapshot harness) land in the 1.0 milestones rather than as 1.x add-ons. Items in this section are the ones still deferred AFTER the 1.0 cut.
+> Nothing in this section is built, and none of it is promised for 1.0. The DecisionObserver API and the spec'd extension contracts (`ADAPTERS.md`, `ESCALATION.md`, `STATE.md`) are what 1.0 covers. Items here are logged so we do not re-litigate them.
+
+### Items once planned for 1.0, not built
+
+- **`SqliteStateStore`.** A multi-process `StateStore` over SQLite WAL with busy-timeout retries. Until it exists, multi-process state needs a custom `StateStore` (see `docs/STATE.md`).
+- **More builders:** `env`, `subshell`, `regex`, `frequency`. Today `custom()` and the existing builders cover these cases.
+- **Testing-SDK analytics:** `coverageReport`, rule-conflict detection, a snapshot harness.
+- Benches and integrity helpers.
 
 Things explored but deliberately deferred. Logged so we don't re-litigate.
 

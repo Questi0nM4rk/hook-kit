@@ -24,7 +24,6 @@ Reference implementations:
 
 - [`src/state/memory-store.ts`](../src/state/memory-store.ts) — in-memory `Map`, single-process, no persistence. Test default.
 - [`src/state/tmpdir-store.ts`](../src/state/tmpdir-store.ts) — JSON file at `<root>/hook-kit-<namespace>-<sessionId>.json`. Production default for single-agent runs. Single-process by design — see § Per-store guarantees.
-- `SqliteStateStore` — planned for M2.1. Multi-process via SQLite WAL mode + busy-timeout retries.
 
 The engine wires `flush()` into the end of every `evaluate()` (success or short-circuit) so rules see a "set + forget" persistence model. Per [`docs/SPEC.md`](./SPEC.md) § State Management, `flush()` failures are caught and surface as `error` annotations on the outcome (engine-boundary fail-open); they NEVER block the user's command.
 
@@ -77,7 +76,7 @@ const store2 = new TmpdirStore({ namespace: "rm-guard", sessionId: "abc" });
 expect(store2.get("rm:count")).toBe(5);
 ```
 
-`MemoryStore.flush()` is a no-op because there is no backing storage to persist to — single-process scope makes durability irrelevant. `TmpdirStore.flush()` performs a single `writeFileSync` of the serialized map; the OS's file-write atomicity does the rest. `SqliteStateStore.flush()` (M2.1) will fsync the WAL.
+`MemoryStore.flush()` is a no-op because there is no backing storage to persist to — single-process scope makes durability irrelevant. `TmpdirStore.flush()` performs a single `writeFileSync` of the serialized map; the OS's file-write atomicity does the rest.
 
 The return-type union `void | Promise<void>` exists for stores whose persistence is asynchronous (network, fsync). Engine code is `await state.flush()` — the `await` is correct for both sync and async returns.
 
@@ -87,21 +86,21 @@ Multiple `StateStore` instances pointing at the same backing storage MUST safely
 
 **Why it matters.** Multi-process work is a real use case: a CI runner with parallel hook-kit invocations against a shared state file, a long-lived broker process accumulating cross-session counters, a daemon serving multiple hook events concurrently. The contract makes "two processes share state" a workable pattern; the alternative is per-process islands of state that drift silently.
 
-**Worked example.** Two processes incrementing the same counter against a shared SQLite-backed store:
+**Worked example.** Two processes incrementing the same counter against a store that shares backing storage (`SharedStore` is hypothetical: no shipped store satisfies this guarantee, see § Considered future additions):
 
 ```ts
 // Process A
-const a = new SqliteStateStore({ path: "/tmp/shared.sqlite" });
+const a = new SharedStore({ path: "/tmp/shared.db" });
 a.set("invocations", ((a.get("invocations") as number | undefined) ?? 0) + 1);
 await a.flush();
 
 // Process B (concurrent with A)
-const b = new SqliteStateStore({ path: "/tmp/shared.sqlite" });
+const b = new SharedStore({ path: "/tmp/shared.db" });
 b.set("invocations", ((b.get("invocations") as number | undefined) ?? 0) + 1);
 await b.flush();
 
 // Fresh reader, after both flushes complete.
-const c = new SqliteStateStore({ path: "/tmp/shared.sqlite" });
+const c = new SharedStore({ path: "/tmp/shared.db" });
 // Last-write-wins guarantee: c sees EITHER 1 (race lost prior to read) OR
 // the second writer's value. The contract does NOT promise A+B sum (2);
 // that requires read-modify-write with conflict retry — see § Read-modify-
@@ -113,7 +112,6 @@ expect(seen === 1 || seen === 2).toBe(true);
 Different stores satisfy this guarantee through different mechanisms:
 
 - `MemoryStore` satisfies it vacuously — there is no "concurrent instance against the same backing storage" because the storage IS the instance. Two `MemoryStore`s are two unrelated stores.
-- `SqliteStateStore` (M2.1) uses SQLite's WAL mode + busy-timeout retries to serialize writes.
 - `TmpdirStore` does NOT satisfy this guarantee — see § Per-store guarantees.
 
 ### Guarantee 4: No multi-key transactions
@@ -207,9 +205,8 @@ Each shipped implementation honours different subsets of the contract. The table
 |---|---|---|---|---|---|
 | `MemoryStore` | Yes | n/a (in-memory only) | n/a (no shared backing storage) | No | Yes (any platform Bun runs on) |
 | `TmpdirStore` | Yes | Yes (JSON write on flush) | **No** (single-process by design; warns on violation) | No | Yes (filesystem path semantics work on Windows) |
-| `SqliteStateStore` (M2.1) | Planned: yes | Planned: yes (WAL fsync) | Planned: yes (SQLite WAL + busy-timeout) | Planned: yes | Planned per M2.1 |
 
-`MemoryStore` is the test default and the right pick for stateless hooks. `TmpdirStore` is the production default for single-agent runs — file path encodes the session, no cross-process coordination needed. For multi-process work (parallel CI runners against shared state, daemon-style broker accumulating counters across sessions), the intended choice is `SqliteStateStore` (lands in M2.1); until then, consumers needing multi-process semantics must author a custom `StateStore` that satisfies the concurrent-stores guarantee.
+`MemoryStore` is the test default and the right pick for stateless hooks. `TmpdirStore` is the production default for single-agent runs — file path encodes the session, no cross-process coordination needed. For multi-process work (parallel CI runners against shared state, daemon-style broker accumulating counters across sessions), consumers needing multi-process semantics must author a custom `StateStore` that satisfies the concurrent-stores guarantee.
 
 ### MemoryStore — single-process trivially
 
@@ -219,11 +216,13 @@ Single-process scope makes the contract trivially satisfied. Each instance owns 
 
 `TmpdirStore` loads the JSON file on construction and flushes it on demand. Single-instance use within one process satisfies atomicity and flush durability — the in-memory `Map` is the working set, the file is the persistence. The contract violation arises ONLY when two `TmpdirStore` instances open the same file path concurrently (whether in the same process or across processes): both load the file, both mutate their in-memory `Map`s, both flush — the second flush's `writeFileSync` overwrites the first's. Lost-update, silently.
 
-The implementation emits a `console.warn` once when a second instance opens a path that another `TmpdirStore` instance has already opened in the same process. Same-process detection only — cross-process violation cannot be reliably detected from within a single process and is the contract violation we explicitly call out: if you see the warning, switch to `SqliteStateStore` (when M2.1 ships) or accept last-write-wins semantics. See class JSDoc in [`src/state/tmpdir-store.ts`](../src/state/tmpdir-store.ts) and `docs/decisions/tmpdir-store-decision.md` for the design rationale.
+The implementation emits a `console.warn` once when a second instance opens a path that another `TmpdirStore` instance has already opened in the same process. Same-process detection only — cross-process violation cannot be reliably detected from within a single process and is the contract violation we explicitly call out: if you see the warning, switch to a custom `StateStore` that satisfies Guarantee 3 or accept last-write-wins semantics. See class JSDoc in [`src/state/tmpdir-store.ts`](../src/state/tmpdir-store.ts) and `docs/decisions/tmpdir-store-decision.md` for the design rationale.
 
-### SqliteStateStore — production multi-process
+## Considered future additions
 
-Planned for M2.1. SQLite's WAL mode + busy-timeout retries serialize concurrent writes; full ACID per the SQLite contract. Will be the recommended default for any consumer scenario requiring concurrent stores. Until it ships, multi-process work needs a custom `StateStore` backed by the consumer's preferred database — the contract is portable; the implementation is the choice.
+Not built, not promised for 1.0:
+
+- `SqliteStateStore`: multi-process state over SQLite WAL with busy-timeout retries, which would satisfy Guarantee 3. Until it exists, the contract is portable and the backing database is the consumer's choice via a custom `StateStore`.
 
 ## Cross-references
 
