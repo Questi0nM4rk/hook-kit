@@ -14,6 +14,20 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Version
 
 ### Breaking
 
+- **Internal errors now deny by default.** When hook-kit's own machinery fails (a
+  rule throws, the state store or an observer / decision-log write fails, shell-ast
+  fails for a reason other than syntax, harness input is malformed or lacks a
+  required field such as Claude Code's `transcript_path`, the entrypoint does not
+  load) the call is denied instead of running; set `HOOK_KIT_ON_INTERNAL_ERROR=allow`
+  for the old behaviour. New EXPERIMENTAL knob `SecurityOptions.onInternalError`
+  (`"deny"` default, `"ask"`, `"allow"`; an invalid env value denies), new
+  `reasonKind: "internal-error"` on the engine-produced decision record, new error
+  classes `ConfigError`, `HookInputError` and `InternalError`, and
+  `ProtocolAdapter.handleError` now receives the policy as a second argument.
+  `SecurityOptions` gains a required `onInternalError` field, so a hand-built object
+  needs it (spread `STRICT_BUT_ASKS` instead). A failed decision-log summary write
+  is now an internal error too, not a stderr line. A failed entrypoint load follows
+  the policy (exit 2 under `deny`) instead of exiting 1.
 - **Silent allow becomes `ask` on uncertainty.** An unparsable command, a dynamic
   value a rule targets (`$VAR`, `$(...)`), an opaque `bash -c "$X"` body and
   nesting past the depth limit now return `ask` instead of passing silently; a
@@ -106,8 +120,8 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Version
 ### Changed
 
 - **Docs match the code on failure policy and scope.** README, guide, architecture
-  and SPEC now say fail-open covers infrastructure errors only and uncertainty
-  asks (see Breaking). Items that were promised but never built (`SqliteStateStore`;
+  and SPEC now describe the failure policy: infrastructure errors deny by default
+  and uncertainty asks (see Breaking). Items that were promised but never built (`SqliteStateStore`;
   `env`/`subshell`/`regex`/`frequency` builders; `coverageReport`, conflict
   detection, snapshot harness) moved to SPEC "Considered Future Additions" and are
   no longer promised for 1.0. `STABILITY.md` and `v1.0-exports.md` agree that the

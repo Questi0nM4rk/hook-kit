@@ -16,14 +16,14 @@ hook-kit ships one primitive: a shell wrapper that parses commands with shell-AS
 2. **The shell is the contract.** Decisions surface through stdout / stderr / exit code — the same channel the caller already reads for everything else. No JSON, no env vars, no special parsing required to consume a decision.
 3. **shell-AST is the parser.** Real parsing, not regex. `bash -c "rm -rf /"` recurses; `cmd1 | cmd2` is a BinaryCmd node, not a substring; `> /etc/passwd` is a Stmt redir, not a `>` pattern.
 4. **Adapter bins are extensions, not the default.** A harness with non-shell tool channels (CC's `Edit`/`Write`/`NotebookEdit`/`Read`) can build a separate companion binary that handles those events. The shell wrapper stays the primary gate; the adapter is opt-in additional coverage.
-5. **Fail open on infra errors, fail closed on broken ask.** Framework bugs must not block users. Exception: if a rule explicitly returns `ask` and no askpass / harness UI is reachable to answer, deny — never silent-allow.
+5. **Fail closed on infra errors, by default.** When hook-kit's own machinery fails, the call is denied unless the user configures otherwise (`SecurityOptions.onInternalError`, § Internal-error policy). A rule that returns `ask` with no askpass / harness UI reachable to answer also denies — never silent-allow.
 
 ## Iron Laws
 
 1. **Rules are data, not scripts.** Declarative builders (`cmd`, `path`, `content`, `pipe`, `redirect`, `custom`, `stateful`), never raw shell. Testable without process spawning, composable across modules, inspectable for reporting.
 2. **Parse once, evaluate many.** shell-AST WASM init is expensive (~200ms first call). The AST is parsed once per invocation and reused across all command/pipe/redirect rules.
 3. **Recurse into inline shells.** `bash -c "…"` / `sh -c "…"` / `eval "…"` / `exec "…"` are re-evaluated against the same modules. Without this, every rule has a 1-line bypass.
-4. **Fail open on infrastructure errors.** State-store disk full, JSON parse error, rule throws — caught, treated as silent. Hook-kit never blocks a user because of its own bugs. Exception: `ask` with no responder and no harness UI to fall back to denies with a reason. Uncertainty is not an infrastructure error: a command the parser cannot certify (unparsable, dynamic value, opaque inline-shell body, depth exceeded) escalates to `ask` by default, and a dead shell parser denies; see `SecurityOptions` (EXPERIMENTAL).
+4. **Fail closed on infrastructure errors.** State-store disk full, JSON parse error, a rule that throws, a failing observer or decision log, malformed harness input, an entrypoint that does not load — each is caught, surfaces as a typed `error` annotation, and produces a terminal from `SecurityOptions.onInternalError` (default `deny`; `ask` and `allow` are opt-in, § Internal-error policy). `ask` with no responder and no harness UI to fall back to also denies with a reason. Uncertainty is not an infrastructure error: a command the parser cannot certify (unparsable, dynamic value, opaque inline-shell body, depth exceeded) escalates to `ask` by default, and a dead shell parser denies; see `SecurityOptions` (EXPERIMENTAL).
 5. **Blacklist semantics.** There is no `allow` decision. A hook either blocks (deny) / asks / annotates (warning, note) — or stays silent. Silent = nothing was wrong.
 6. **Output convention is the wire format.** stdout for needs-review (ask) and annotations (warning, note), stderr for errors (deny), exit code carries success/failure. No caller needs a JSON parser to consume an outcome.
 7. **Each plugin compiles its own binary.** Plugin isolation. One plugin can iterate without affecting the others. ~77 MB per binary; sub-50 ms cold start.
@@ -286,11 +286,21 @@ Every internal failure path constructs a typed `HookKitError` subclass. The poli
 
 | Site class | Examples | Policy |
 |---|---|---|
-| Engine boundary | `rule.evaluate()` throws, `getBashAst()` parse failure, `state.flush()` failure | Fail-OPEN: append `error` annotation, preserve prior decision state. Iron Law 4 — never break the user's tool over a hook-infra glitch. |
+| Engine boundary | `rule.evaluate()` throws, a non-syntax `getBashAst()` / deep-unwrap failure, `state.flush()` failure, an observer or decision-log write failure | Append the `error` annotation, then apply `onInternalError`: `deny` (default, fail-CLOSED), `ask`, or `allow` (the old fail-open: prior decision state preserved). |
+| Entry point | unreadable or malformed harness input, a throw in `evaluate()` / `writeOutput()`, an entrypoint that fails to load, an invalid `HOOK_KIT_ON_INTERNAL_ERROR` | Same policy through `adapter.handleError(error, policy)` / `runShell`; an invalid policy value always denies. |
 | Security boundary | Broker envelope (`parseAskRequest`), askpass response (`parseAskResponse`), askpass spawn | Fail-CLOSED: emit typed error to stderr **and** synthesize a `deny`. A malformed envelope from a trusted IPC channel is itself a security signal. |
 | Best-effort I/O | Audit log append, listener marker cleanup, git enrichment | Emit typed error to stderr, continue. The operation isn't load-bearing; visibility is the requirement. |
 
-The exception hierarchy (10 classes — `FileReadError`, `FileWriteError`, `JsonParseError`, `EnvelopeValidationError`, `ShellAstParseError`, `ProcessSpawnError`, `RuleEvaluationError`, `StateStoreError`, `ObserverError`, `ProtocolVersionError`) is exported from `@questi0nm4rk/hook-kit` for `instanceof` checks. Custom rules that wrap external I/O should throw a `HookKitError` subclass instead of swallowing — the engine catches HookKitErrors thrown from `rule.evaluate()` and emits them as the specific error class, not as `RuleEvaluationError`.
+The exception hierarchy (13 classes — `FileReadError`, `FileWriteError`, `JsonParseError`, `EnvelopeValidationError`, `ShellAstParseError`, `ProcessSpawnError`, `RuleEvaluationError`, `StateStoreError`, `ObserverError`, `ProtocolVersionError`, `ConfigError`, `HookInputError`, `InternalError`) is exported from `@questi0nm4rk/hook-kit` for `instanceof` checks. Custom rules that wrap external I/O should throw a `HookKitError` subclass instead of swallowing — the engine catches HookKitErrors thrown from `rule.evaluate()` and emits them as the specific error class, not as `RuleEvaluationError`.
+
+#### Internal-error policy (`onInternalError`, 0.9+, `@experimental`)
+
+One knob decides every internal failure: `SecurityOptions.onInternalError: "deny" | "ask" | "allow"`, default `deny` in both shipped profiles. In compiled binaries `HOOK_KIT_ON_INTERNAL_ERROR=deny|ask|allow` overrides it (env wins over code, so the user can always configure it); an invalid value is itself an internal error (`ConfigError`) and denies.
+
+- **Covered paths:** a rule that throws; `state.flush()` failure (and a corrupt `TmpdirStore` file, reported by its first flush); an observer that throws or a decision-log write that fails; shell-ast failing for a reason other than syntax or a dead engine (`getBashAst` and the deep-unwrap re-parse); malformed or incomplete harness input (`HookInputError`, e.g. Claude Code input without `transcript_path`); an uncaught throw in `readInput` / `evaluate` / `writeOutput`; an entrypoint that fails to load (`startupError`).
+- **Not covered:** a dead WASM engine stays under `onEngineUnavailable` (default `deny-all`); the uncertainty knobs (`uncertaintyDecision`, `onUnparsable`, `onDepthExceeded`) are separate because they describe a command, not a hook-kit fault.
+- **Outcome per value:** `deny` → terminal deny; `ask` → terminal ask (first ask wins; a rule's own deny still wins); `allow` → the `error` annotation only. The terminal's reason is `[hook-kit] internal error <Code[, Code]>: <message>`; the `error` annotations go to stderr as before. The shell wrapper prints `denied:` / `needs review:` and exits 2 / 1; the Claude Code adapter exits 2 with stderr under `deny` (the input is unreadable, so no event shape is known), emits `permissionDecision: "ask"` under `ask`, and exits 0 under `allow`.
+- **Decision log:** the terminal is recorded as a `DecisionEventRecord` with `reasonKind: "internal-error"`, `ruleId: "<engine>:internal-error"`, plus the `error` record of the failure itself. `allow` writes no terminal record.
 
 **About the `---` separator:** chosen because it's the standard YAML
 frontmatter / markdown horizontal-rule marker, so AI consumers parsing
@@ -665,7 +675,7 @@ The `HOOK_KIT_VERBOSE=1` stderr trace remains the human-readable single-line sum
 - **When observers fire.** The engine invokes `observer.onDecision(record)` once per rule-produced terminal decision (`deny` or `ask`), once per rule-emitted annotation (`warning` or `note`), and once per engine-emitted `error` annotation (rule throws caught at the engine boundary, `state.flush()` failures, shell-ast parse errors drained from the eval context).
 - **Per rule-produced decisions, not per outcome decisions.** If two rules return `ask` decisions, the merge policy takes only the first into the outcome — but observers fire for BOTH. Observability surfaces what RULES decided, not what the OUTCOME carries. The same goes for warnings that get dropped from `outcome.annotations` when a later `deny` short-circuits: observers saw the warning record before the deny.
 - **Sync, in array order.** Observers fire synchronously in the order they appear in `opts.observers`. The engine does NOT await any value the observer returns; it treats `onDecision` as fire-and-return. For async sinks, the observer should enqueue and flush out-of-band — see § Anti-patterns below.
-- **Throw safety.** A throw from `observer.onDecision` is caught at the engine boundary, wrapped as `ObserverError(index, cause)`, and appended to `outcome.annotations` as an `error` annotation. The decision itself proceeds unaffected; subsequent observers in the same array still fire. This is fail-open at the observer boundary, consistent with the zero-silent-fails contract: a typed `HookKitError` carries the failure, the engine doesn't crash.
+- **Throw safety.** A throw from `observer.onDecision` is caught at the engine boundary, wrapped as `ObserverError(index, cause)`, and appended to `outcome.annotations` as an `error` annotation. Subsequent observers in the same array still fire, and the failure then follows `onInternalError` (default `deny`), consistent with the zero-silent-fails contract: a typed `HookKitError` carries the failure, the engine doesn't crash.
 - **Inline-shell recursion.** When the engine recurses into `bash -c "…"` (via shell-ast's `unwrapDeepParsed`), observers fire for sub-decisions produced by inner rules. The record's `ruleId` reflects the actual rule that produced the inner decision in the inner module/index; the `event` sub-shape carries the synthetic inner event's `toolInputHash` (which differs from the outer hash because `toolInput.command` is replaced with the inner script).
 - **Zero-overhead when unused.** If `opts.observers` is `undefined` or an empty array, the engine skips all observer-construction work: no record built, no `performance.now()` bracketing, no sha256 hash computed. The default path is unaffected.
 
@@ -709,7 +719,7 @@ The hash is cached per evaluation: all observer records emitted from a single `e
 - `{"kind":"decision", ...DecisionEventRecord}` — one per record the observer receives (deny, ask, warning, note, error). Fields are exactly the record shape above.
 - `{"kind":"evaluation", timestamp, decision, eventName, toolName, sessionId, cwd, toolInputHash, durationMs, ruleIds}` — exactly one per evaluation, written after its decision lines. `decision` is the final outcome: `allow` | `ask` | `deny` (`allow` = no terminal, warnings and notes included). `ruleIds` lists the distinct rules that produced a decision record. This is the only line an allow leaves, so a dashboard counts outcomes from `evaluation` lines and drills into `decision` lines.
 
-A failed write never changes the decision and never vanishes: a decision-line failure surfaces as the usual `ObserverError` annotation, a summary-line failure as a `FileWriteError` line on stderr. Raw `toolInput` is never written (hash only). The shape may change before 1.0; `jsonlDecisionLog` is `@experimental`. Library use: one instance serves one evaluation at a time (call `summarize(event, outcome, durationMs)` after `evaluate()`).
+A failed write never vanishes: a decision-line failure surfaces as the usual `ObserverError` annotation, a summary-line failure as a `FileWriteError` annotation, and both then follow `onInternalError` (default `deny`: the call is denied, because the audit trail could not be written). Raw `toolInput` is never written (hash only). The shape may change before 1.0; `jsonlDecisionLog` is `@experimental`. Library use: one instance serves one evaluation at a time (call `summarize(event, outcome, durationMs)` after `evaluate()`).
 
 ### Anti-patterns
 
@@ -723,9 +733,8 @@ A failed write never changes the decision and never vanishes: a decision-line fa
 - **Observability:** `HOOK_KIT_VERBOSE=1` on the binary's environment emits a single stderr trace line per evaluation: event, tool, session, module count, decision kind, label, reason, time. Each decision can carry a `label` for source attribution. Broker state and ask channels are inspectable on disk: `cat ~/.cache/hook-kit/sessions/$SESSION_ID/audit.jsonl`. Git enrichment of AskRequest envelopes opts in via `HOOK_KIT_ENRICH_GIT=1`. Structured per-decision streams are available via `DecisionObserver`, or as a JSONL file via `HOOK_KIT_DECISION_LOG=<path>` — see § Observability for the contract.
 - **Failure modes:**
   - shell-AST WASM fails to load → fail-closed: deny (`onEngineUnavailable: "deny-all"`, default), stderr error line. `allow-all` restores the silent pass.
-  - tmpdir/cache write fails → state lost, hook returns `null` (silent).
-  - Rule throws → caught, treated as `null` (silent), logged.
-  - Stdin empty/malformed (cc-tools adapter) → adapter exits 0 (silent).
+  - tmpdir/cache write fails, a rule throws, an observer or the decision log fails → caught, logged as an `error` annotation, then `onInternalError` decides (default `deny`).
+  - Stdin empty/malformed (cc-tools adapter) → `HookInputError`: exit 2 + stderr by default (`ask` / `allow` per `onInternalError`).
   - `ask` without `HOOK_KIT_ASKPASS` set → falls through to harness-ask (CC ask JSON via cc-tools; non-blocking exit 1 from shell wrapper). The harness UI tier is itself a responder, so this is not silent-allow.
   - `ask` with broken askpass infra (binary missing / non-zero exit / malformed output) → deny with `[hook-kit] askpass …` reason. Iron Law 4 exception: when broker infra was *expected* but is broken, fail closed.
   - `ask` with broker `NO PARENT ATTACHED` (no live listener anywhere in the chain) → deny with reason. Surfaces misconfigured plugins immediately instead of hanging on the hook timeout.
@@ -738,7 +747,7 @@ A failed write never changes the decision and never vanishes: a decision-line fa
 - Don't put domain knowledge in tool binaries. Tools enforce, knowledge belongs elsewhere.
 - Don't add rules that depend on which other plugins are active. Tool rules are unconditional.
 - Don't output `allow` decisions. Silent exit = allowed. Only `deny` / `ask` / `warning` / `note` produce output.
-- Don't catch errors and deny. Catch errors and stay silent (fail open) — except for `ask` infrastructure failures, which deny explicitly.
+- Don't catch errors and stay silent. Catch them as a typed `HookKitError` and let `onInternalError` decide (default `deny`); a silent success on a broken state is the worst failure to find later.
 - Don't assume `path()` rules fire under the shell wrapper. They don't — the wrapper synthesizes a Bash event. Use `redirect()` for shell-side write protection or build a cc-tools companion binary.
 - Don't put multiple tools in one binary. One binary per tool keeps release cycles independent.
 - Don't bypass the askpass contract. If you need synchronous human-in-the-loop, write an askpass binary; don't reach into the broker spool directly.
@@ -755,7 +764,7 @@ A failed write never changes the decision and never vanishes: a decision-line fa
 | Inline-shell recursion default-on | Opt-in | Without it every cmd() rule has a 1-line bypass via `bash -c "…"`. |
 | `pipe()` and `redirect()` as first-class builders | Express via `cmd()` | They can't be — different AST shapes (BinaryCmd, Stmt redirs). Necessary for canonical patterns (curl\|bash, cmd > .env). |
 | tmpdir/cache JSON state | SQLite or memory-only | Simplest persistence that survives within a session. |
-| Fail open on infra errors | Fail closed | Hook framework bugs must not block users. Security-critical rules belong in the harness's own deny list. |
+| Fail closed on infra errors (`onInternalError`, default `deny`) | Fail open | A hook that cannot run its checks cannot vouch for the command; a silent allow on a broken state is the worst failure to find later. `HOOK_KIT_ON_INTERNAL_ERROR=allow` restores fail-open for users who prefer it. |
 | Wrapper output convention (stdout/stderr/exit-code) | JSON output | The caller already reads shell I/O. No new parser needed to consume a decision. |
 | Sequential rule evaluation | Parallel | State mutations visible to next rule; no race conditions. |
 | Blacklist semantics | Whitelist | Matches harness behavior. One block wins regardless of others. |
@@ -779,7 +788,7 @@ The design assumes the following. If any of them changes, revisit the noted area
 - **Assumes:** Escalation is rare (the broker tree is invoked only on `ask` decisions, not on every command). **If** a plugin starts using `ask` for the common path → either revisit the rule (most "ask" use cases should be `deny` with a clear remediation, or `warning` / `note` with informational messaging) or expect operational complexity from broker setup.
 - **Assumes:** Per-plugin compiled binaries are acceptable disk footprint (~77 MB each). **If** disk pressure becomes an issue (e.g. many plugins on a small system) → drop bytecode (smaller binary, slower start) or move to a shared runtime model.
 - **Assumes:** The output convention `stderr+exit-2` for deny / `stdout+exit-1` for ask is unambiguous downstream. **If** a caller can't distinguish those (e.g. captures only one stream, or treats any non-zero as fatal) → it'll lose the deny/ask distinction. Document the contract explicitly in any wrapper docs the caller might use.
-- **Assumes:** Iron Laws hold without weakening. **If** any future feature would require fail-closed behavior on a non-ask path (e.g. mandatory whitelist mode) → that's a new mode, not an extension of the current one. Spec it as a separate decision kind, not by reweighing the existing fail-open semantics.
+- **Assumes:** Iron Laws hold without weakening. **If** any future feature would require a decision beyond deny / ask / annotate (e.g. mandatory whitelist mode) → that's a new mode, not an extension of the current one. Spec it as a separate decision kind, not by reweighing the existing semantics.
 
 ## Considered Future Additions
 

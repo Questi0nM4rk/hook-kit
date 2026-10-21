@@ -25,7 +25,7 @@ Reference implementations:
 - [`src/state/memory-store.ts`](../src/state/memory-store.ts) — in-memory `Map`, single-process, no persistence. Test default.
 - [`src/state/tmpdir-store.ts`](../src/state/tmpdir-store.ts) — JSON file at `<root>/hook-kit-<namespace>-<sessionId>.json`. Production default for single-agent runs. Single-process by design — see § Per-store guarantees.
 
-The engine wires `flush()` into the end of every `evaluate()` (success or short-circuit) so rules see a "set + forget" persistence model. Per [`docs/SPEC.md`](./SPEC.md) § State Management, `flush()` failures are caught and surface as `error` annotations on the outcome (engine-boundary fail-open); they NEVER block the user's command.
+The engine wires `flush()` into the end of every `evaluate()` (success or short-circuit) so rules see a "set + forget" persistence model. Per [`docs/SPEC.md`](./SPEC.md) § State Management, `flush()` failures are caught and surface as `error` annotations on the outcome, and the engine then applies `SecurityOptions.onInternalError` (default `deny`: the call is denied, since the state this run relied on was not saved). `TmpdirStore` reports a corrupt or unreadable state file the same way: it starts empty, and its first `flush()` rewrites the file and throws the load error once.
 
 Four guarantees every conforming implementation MUST honour:
 
@@ -195,7 +195,7 @@ Both stores returned, both wrote, neither failed — the contract does not signa
 
 Retry-on-conflict has limits. Under high contention (many concurrent writers, tight retry budget), retries fail more often than they succeed and the consumer is left with a partial answer. If your `stateful()` rules need real cross-key transactions, true compare-and-swap, or guaranteed convergence under contention, a custom `StateStore` backed by a database with the right primitives is the answer — not retry on top of `StateStore`. The 1.0 contract intentionally scopes to the floor every store can honour; everything above the floor is consumer composition.
 
-See [`docs/SPEC.md`](./SPEC.md) § Operational Readiness for the broader 0-silent-fails policy: state-store failures surface as `error` annotations through the engine's fail-open boundary. The contract violation here (lost updates from bare get+set) is NOT detected by hook-kit — it is silent data loss in the consumer's rule logic, and only the consumer can detect or prevent it.
+See [`docs/SPEC.md`](./SPEC.md) § Operational Readiness for the broader 0-silent-fails policy: state-store failures surface as `error` annotations and then follow `onInternalError` (default deny). The contract violation here (lost updates from bare get+set) is NOT detected by hook-kit — it is silent data loss in the consumer's rule logic, and only the consumer can detect or prevent it.
 
 ## Per-store guarantees
 
@@ -227,7 +227,7 @@ Not built, not promised for 1.0:
 ## Cross-references
 
 - [`src/core/types.ts`](../src/core/types.ts) — the canonical `StateStore` interface declaration with the JSDoc contract summary.
-- [`docs/SPEC.md`](./SPEC.md) § State Management — where the engine's flush-on-evaluate behaviour and the `error`-annotation fail-open boundary live.
+- [`docs/SPEC.md`](./SPEC.md) § State Management — where the engine's flush-on-evaluate behaviour and the `error`-annotation and `onInternalError` boundary live.
 - [`docs/SPEC.md`](./SPEC.md) § Operational Readiness — the 0-silent-fails policy state-store failures route through.
 - [`docs/decisions/tmpdir-store-decision.md`](./decisions/tmpdir-store-decision.md) — the M1.5 design decision recording why `TmpdirStore` stays single-process rather than gaining file-locking.
 - [`docs/STABILITY.md`](./STABILITY.md) — `StateStore`, `MemoryStore`, `TmpdirStore` are STABLE; breaking changes follow the deprecation cycle.

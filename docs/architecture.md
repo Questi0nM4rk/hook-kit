@@ -9,7 +9,7 @@ The eight invariants the framework enforces. The full version lives in [`docs/SP
 1. **Rules are data, not scripts.**
 2. **Parse once, evaluate many** — one shell-AST per invocation, shared across all command/pipe/redirect rules.
 3. **Recurse into inline shells** — `bash -c "…"`, `eval`, `exec` re-evaluate against the same modules. Default-on; depth-limited to 5.
-4. **Fail open on infra errors, ask on uncertainty.** A rule throw or state I/O failure never blocks. A command the parser cannot certify (unparsable, dynamic value, opaque inline shell, depth exceeded) escalates to `ask` by default, and a dead parser denies (`SecurityOptions`). `ask` infra failure denies, never silent-allows.
+4. **Fail closed on infra errors, ask on uncertainty.** When hook-kit's own machinery fails (a rule throws, state I/O, an observer or log write, malformed harness input, an entrypoint that does not load) the call is denied by default; `SecurityOptions.onInternalError` / `HOOK_KIT_ON_INTERNAL_ERROR` (`deny` | `ask` | `allow`) is the one knob. A command the parser cannot certify (unparsable, dynamic value, opaque inline shell, depth exceeded) escalates to `ask` by default, and a dead parser denies (`SecurityOptions`). `ask` infra failure denies, never silent-allows.
 5. **Blacklist semantics** — only `deny` / `ask` / `warning` / `note` / `null`.
 6. **Output convention is the wire format** — `stdout` / `stderr` / exit-code, no JSON for the caller to parse.
 7. **Each plugin compiles its own binary** — plugin isolation; one plugin's iteration doesn't disturb the others.
@@ -187,9 +187,14 @@ The engine is intentionally minimal — its only job is to map `(event, modules)
 
 - **Failure modes:**
   - shell-AST WASM fails to load → fail-closed: deny (`onEngineUnavailable: "deny-all"`, default), stderr error line. `allow-all` restores the silent pass.
-  - state flush fails → the run's state is not saved, the hook still returns its decision, and a `StateStoreError` error annotation goes to stderr.
-  - Rule throws → the rule is skipped, and its error (`RuleEvaluationError`, or the `HookKitError` it threw) goes to stderr as an error annotation.
-  - Stdin empty/malformed (cc-tools adapter) → adapter exits 0 silent.
+  - Every failure below follows `onInternalError` (default `deny`: the terminal's reason names the error code and goes to stderr; `ask` asks; `allow` keeps only the `error` line and lets the call run). The decision log gets a record with `reasonKind: "internal-error"`. A dead WASM engine stays under `onEngineUnavailable`.
+  - state flush fails, or a corrupt `TmpdirStore` file was discarded at load (reported once, by the first flush) → `StateStoreError` / `JsonParseError`.
+  - Rule throws → `RuleEvaluationError`, or the `HookKitError` it threw.
+  - Observer throws, or a decision-log write fails (the log path is a directory, disk full) → `ObserverError` / `FileWriteError`.
+  - shell-ast fails for a reason other than syntax or a dead engine → `ShellAstParseError`.
+  - Stdin empty/malformed, or a required field such as `transcript_path` missing (cc-tools adapter) → `HookInputError`: stderr + exit 2 under `deny`, a native `permissionDecision: "ask"` under `ask`, exit 0 under `allow`.
+  - Entrypoint fails to load or its async init throws → `InternalError`: the binary runs with no modules and the error, so the same policy applies (exit 2 / exit 1 / runs) instead of a bare exit 1.
+  - `HOOK_KIT_ON_INTERNAL_ERROR` holds anything but `deny`, `ask` or `allow` → `ConfigError`, always deny.
   - `ask` without `HOOK_KIT_ASKPASS` set → falls through to harness-ask. The harness UI is itself a responder, so this is not silent-allow.
   - `ask` with broken askpass infra (binary missing / non-zero exit / malformed output) → deny with `[hook-kit] askpass …`. Iron Law 4 exception.
   - `ask` with broker `NO PARENT ATTACHED` → deny. Surfaces misconfigured plugins immediately instead of hanging on the hook timeout.
@@ -200,4 +205,4 @@ The engine is intentionally minimal — its only job is to map `(event, modules)
 
 ## Design rationale
 
-The full **trade-off rationale** (why shell-wrapper-as-default, why fail-open, why filesystem spool, etc.) and the **change-trigger assumptions** (what the design assumes and when to revisit each area) live in [`docs/SPEC.md`](SPEC.md) § Key Trade-offs and § Change triggers.
+The full **trade-off rationale** (why shell-wrapper-as-default, why fail-closed on infra errors, why filesystem spool, etc.) and the **change-trigger assumptions** (what the design assumes and when to revisit each area) live in [`docs/SPEC.md`](SPEC.md) § Key Trade-offs and § Change triggers.

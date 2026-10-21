@@ -124,15 +124,15 @@ async function writeOutput(outcome: EvaluationOutcome, _event: HookEvent): Promi
 }
 ```
 
-### `handleError(error: unknown): Promise<void> | void`
+### `handleError(error: unknown, policy?: EscalationDecision): Promise<void> | void`
 
 Top-level error handler. Invoked when `readInput`, `evaluate`, or `writeOutput` throws something the engine did not catch and convert to an `error` annotation.
 
 **When invoked.** Once, replacing the normal `readInput → evaluate → writeOutput` flow. The engine never invokes both `writeOutput` and `handleError` for the same event — they are alternative terminal paths.
 
-**Input contract.** A single `unknown` — typically an `Error` (or a `HookKitError` subclass), but the type is `unknown` because user code in the engine's call graph can throw anything.
+**Input contract.** An `unknown` — a `HookKitError` (`run()` wraps anything else as `InternalError`) — and the resolved `onInternalError` policy (`deny` when omitted). `run()` also writes the decision-log record for the failure before calling `handleError`.
 
-**Output contract.** Emit something useful to the operator and exit. The CC adapter follows Iron Law 4 ("never crash, never block") and `process.exit(0)` silently — a hook that crashes should not also block the user's command. A different harness might prefer to surface the failure (stderr + exit non-zero) so its CI catches it. Document the choice in your adapter's header comment.
+**Output contract.** Fail closed unless `policy` says otherwise. The CC adapter (`ccErrorOutput`) writes the error line and the reason to stderr and exits 2 under `deny`, emits a native `permissionDecision: "ask"` under `ask`, and writes the error line and exits 0 under `allow`. A different harness maps the three values onto its own block / ask / pass signals. Document the choice in your adapter's header comment.
 
 **Error handling.** `handleError` itself MUST NOT throw. If it does, the engine has no further recovery path and the harness sees an uncontrolled crash. Wrap any I/O inside the handler in a `try { ... } catch { ... }` that at worst writes nothing and exits.
 
@@ -177,9 +177,9 @@ hook-kit's [zero-silent-fails policy](./SPEC.md#operational-readiness) requires 
 
 ### Typed errors
 
-The 10 `HookKitError` subclasses live in [`src/core/errors.ts`](../src/core/errors.ts). Each carries a stable `code` field (`HookKitErrorCode`) that observers and adapter-side log shippers can route on without doing `instanceof` checks. An adapter generally does not construct these directly — the engine and its primitives raise them. An adapter encounters them when an `error` annotation arrives on `outcome.annotations`, and surfaces them via stderr or its observability channel.
+The 13 `HookKitError` subclasses live in [`src/core/errors.ts`](../src/core/errors.ts). Each carries a stable `code` field (`HookKitErrorCode`) that observers and adapter-side log shippers can route on without doing `instanceof` checks. An adapter generally does not construct these directly — the engine and its primitives raise them. An adapter encounters them when an `error` annotation arrives on `outcome.annotations`, and surfaces them via stderr or its observability channel.
 
-- `FileReadError` — filesystem read failed. Engine boundary, fail-open: rule contributes no decision, error annotation surfaces.
+- `FileReadError` — filesystem read failed. Engine boundary: the error annotation surfaces and `onInternalError` (default deny) applies.
 - `FileWriteError` — filesystem write / remove failed. Includes state-store persistence failures; the in-process value is set, only persistence is lost.
 - `JsonParseError` — `JSON.parse` failed on a file hook-kit controls (state store, listener metadata, audit log).
 - `EnvelopeValidationError` — Zod schema validation failed on a broker / askpass IPC envelope. Security boundary, fail-CLOSED: synthesizes a deny alongside the error annotation.
@@ -188,15 +188,18 @@ The 10 `HookKitError` subclasses live in [`src/core/errors.ts`](../src/core/erro
 - `ProcessSpawnError` — `Bun.spawn` or process-control failure (askpass invocation, git enrichment).
 - `RuleEvaluationError` — a rule's `evaluate()` threw something other than a `HookKitError`. The rule has a bug; the engine catches and surfaces.
 - `StateStoreError` — state-store `get` / `set` / `flush` / `delete` failed on backing storage.
-- `ObserverError` — a `DecisionObserver.onDecision` callback threw. Observer boundary, fail-open: engine catches, surfaces as `error` annotation, decision and subsequent observers proceed.
+- `ObserverError` — a `DecisionObserver.onDecision` callback threw. The engine catches it, surfaces an `error` annotation, keeps notifying subsequent observers, and applies `onInternalError` (default deny).
+- `ConfigError` — `HOOK_KIT_ON_INTERNAL_ERROR` is not `deny`, `ask` or `allow`. Always denies.
+- `HookInputError` — the harness input could not be turned into a `HookEvent` (`parseHookInput` throws it). Throw it, or any error, from `readInput`.
+- `InternalError` — a non-`HookKitError` escaped `readInput`, `evaluate`, `writeOutput` or the entrypoint load; wraps the cause.
 
 Adapter responsibility: when an `error` annotation appears in `outcome.annotations`, surface it. Do not filter or hide. The CC adapter routes them to stderr (out of CC's `additionalContext` / askpass envelope) because they are hook-infra failures, not rule output the agent should see.
 
-### Fail-open vs fail-closed
+### Fail-closed by default
 
-Two boundaries, two policies:
+Two boundaries, one default:
 
-- **Engine boundary** (rule throws, observer throws, `state.flush()` fails, shell-ast WASM fails to parse) — **fail-open.** The engine catches the throw, appends an `error` annotation to `outcome.annotations`, and proceeds. The decision the engine had already accumulated is preserved; no terminal is synthesized. Rationale: a buggy rule should not block the user's command.
+- **Engine boundary** (rule throws, observer throws, `state.flush()` fails, a non-syntax shell-ast failure) — **fail-closed by default.** The engine catches the throw, appends an `error` annotation to `outcome.annotations`, and applies `SecurityOptions.onInternalError`: `deny` (default) synthesizes a deny whose reason names the error code, `ask` an ask, `allow` keeps only the annotation (the old fail-open). Rationale: a hook that cannot run its checks cannot vouch for the command.
 - **Security boundary** (askpass IPC envelope fails Zod validation, broker reply is unparseable, askpass binary exits non-zero) — **fail-closed.** The engine synthesizes a `deny` with an error reason alongside the `error` annotation. Rationale: an `ask` decision exists precisely because the rule wanted human review; if the review channel is broken, denying is the safe default.
 
 The adapter does NOT decide which boundary applies — the engine and the escalation infrastructure do. The adapter's job is to faithfully render whatever `EvaluationOutcome` arrives, including any synthesized deny.

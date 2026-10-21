@@ -12,7 +12,7 @@ import { createMyAdapter } from "./my-adapter.js";
 /** Build a file-appending observer when the env var is set. Returns
  *  `undefined` if observability is not wired so the engine's zero-overhead
  *  default path stays hot. Errors from the appendFileSync are caught and
- *  surfaced as engine `error` annotations (the observer throw fail-open
+ *  surfaced as engine `error` annotations (the observer throw
  *  path, see docs/SPEC.md § Observability). */
 function buildObserverFromEnv(): DecisionObserver | undefined {
   const logPath = process.env.TEMPLATE_OBSERVER_LOG;

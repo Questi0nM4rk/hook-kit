@@ -10,7 +10,7 @@ Rule recipes, builders, output convention, observability and CLI reference. Move
 - **Tree-shaped escalation** — `ask` rules publish to a per-session filesystem spool. A listener attached anywhere up the parent tree can `allow` / `deny` / `escalate-up`. Exhausting the chain terminates at the harness's native ask UI. Bundled `hook-kit watch` TUI, programmable via `hook-kit subscribe --json`.
 - **State across invocations** — `stateful(id, fn)` rules persist only when you pass a `state` store (`TmpdirStore` or any custom `StateStore` implementation). Without one, state is a no-op. Useful for rate-limiting, sequence detection, session-level invariants.
 - **Adapter bins are small** — anyone can author `hk-cursor-tools`, `hk-opencode-tools`, etc. Same engine, same rule definitions, just a different `stdin → HookEvent → stdout` glue.
-- **Fail-open on infra errors, ask on uncertainty** (Iron Law 4) — hook framework bugs (a rule throws, state I/O fails) must not block users. A command the parser cannot certify (unparsable, dynamic value, opaque inline-shell body, depth exceeded) escalates to `ask` by default (`SecurityOptions`, EXPERIMENTAL), and a dead shell parser denies. Security-critical rules belong in the harness's own deny list. The single exception: `ask` with broken askpass infra denies (so misconfigured plugins surface immediately).
+- **Fail-closed on infra errors, ask on uncertainty** (Iron Law 4) — when hook-kit's own machinery fails (a rule throws, state I/O fails, malformed harness input) the call is denied by default; `SecurityOptions.onInternalError` / `HOOK_KIT_ON_INTERNAL_ERROR` (`deny` | `ask` | `allow`) changes that. A command the parser cannot certify (unparsable, dynamic value, opaque inline-shell body, depth exceeded) escalates to `ask` by default (`SecurityOptions`, EXPERIMENTAL), and a dead shell parser denies. Security-critical rules belong in the harness's own deny list. The single exception: `ask` with broken askpass infra denies (so misconfigured plugins surface immediately).
 
 ---
 
@@ -334,7 +334,7 @@ const jsonl: DecisionObserver = {
 await evaluate(event, modules, { observers: [jsonl] });
 ```
 
-Each `DecisionEventRecord` carries a timestamp, rule id, decision kind, reason, optional label, per-rule `timingMs`, and an `event` sub-shape. `toolInput` is **never** logged — only its sha256 hex hash — so observers don't leak secrets by default. A throw from `onDecision` is caught, surfaced as an `ObserverError` `error` annotation, and the decision proceeds (fail-open at the observer boundary). The default zero-observer path is zero-overhead. The testing SDK ships `mockObserver()` for asserting the decision stream. Full contract in [`docs/SPEC.md`](SPEC.md) § Observability.
+Each `DecisionEventRecord` carries a timestamp, rule id, decision kind, reason, optional label, per-rule `timingMs`, and an `event` sub-shape. `toolInput` is **never** logged — only its sha256 hex hash — so observers don't leak secrets by default. A throw from `onDecision` is caught, surfaced as an `ObserverError` `error` annotation, and `onInternalError` (default `deny`) decides the outcome. The default zero-observer path is zero-overhead. The testing SDK ships `mockObserver()` for asserting the decision stream. Full contract in [`docs/SPEC.md`](SPEC.md) § Observability.
 
 ---
 
