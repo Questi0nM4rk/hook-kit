@@ -77,6 +77,11 @@ export type {
 } from "./core/types.js";
 // Engine
 export {
+  type EvaluationRecord,
+  type JsonlDecisionLog,
+  jsonlDecisionLog,
+} from "./engine/decision-log.js";
+export {
   type EvaluateOptions,
   evaluate,
   evaluateRule,

@@ -5,6 +5,7 @@ import { preloadWasm, WasmLoadError, WasmRuntimeError } from "@questi0nm4rk/shel
 import type { ProtocolAdapter } from "./adapters/types.js";
 import { formatErrorLine, ShellAstParseError } from "./core/errors.js";
 import type { EvaluationOutcome, HookEvent, HookModule } from "./core/types.js";
+import { withEnvDecisionLog } from "./engine/decision-log.js";
 import { type EvaluateOptions, evaluate } from "./engine/index.js";
 import { emitVerbose, isVerbose } from "./engine/trace.js";
 
@@ -48,13 +49,16 @@ export async function run(
   const verbose = isVerbose();
   const startedAt = verbose ? performance.now() : 0;
 
+  const decisionLog = withEnvDecisionLog(opts);
+  const logStartedAt = performance.now();
   let outcome: EvaluationOutcome;
   try {
-    outcome = await evaluate(event, modules, opts);
+    outcome = await evaluate(event, modules, decisionLog.opts);
   } catch (error) {
     await adapter.handleError(error);
     return;
   }
+  decisionLog.finish(event, outcome, logStartedAt);
 
   if (verbose) {
     const durationMs = Math.round(performance.now() - startedAt);

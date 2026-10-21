@@ -702,6 +702,15 @@ Consumers that need the raw `toolInput` (e.g., for audit logs they fully control
 
 The hash is cached per evaluation: all observer records emitted from a single `evaluate()` invocation (including ones produced by inline-shell recursion's outer frame) share the same hash without recomputing. Recursive inner frames have their own synthetic event and compute their own hash.
 
+### JSONL decision log (EXPERIMENTAL, since 0.9.0)
+
+`hk` (and `run()`) append structured lines to a file when `HOOK_KIT_DECISION_LOG=<path>` is set; the same sink is exported for in-process use as `jsonlDecisionLog(path)` (a `DecisionObserver` with a `summarize()` method). The file is append-only, parent directories are created, and each line is one write. Two line kinds, told apart by `kind`:
+
+- `{"kind":"decision", ...DecisionEventRecord}` — one per record the observer receives (deny, ask, warning, note, error). Fields are exactly the record shape above.
+- `{"kind":"evaluation", timestamp, decision, eventName, toolName, sessionId, cwd, toolInputHash, durationMs, ruleIds}` — exactly one per evaluation, written after its decision lines. `decision` is the final outcome: `allow` | `ask` | `deny` (`allow` = no terminal, warnings and notes included). `ruleIds` lists the distinct rules that produced a decision record. This is the only line an allow leaves, so a dashboard counts outcomes from `evaluation` lines and drills into `decision` lines.
+
+A failed write never changes the decision and never vanishes: a decision-line failure surfaces as the usual `ObserverError` annotation, a summary-line failure as a `FileWriteError` line on stderr. Raw `toolInput` is never written (hash only). The shape may change before 1.0; `jsonlDecisionLog` is `@experimental`. Library use: one instance serves one evaluation at a time (call `summarize(event, outcome, durationMs)` after `evaluate()`).
+
 ### Anti-patterns
 
 - **Do not perform synchronous I/O in `onDecision`.** The engine awaits no value from the observer, but a sync I/O call (file write, network round-trip) DOES block the calling thread until it returns. For non-trivial sinks, enqueue the record to a buffer your code drains on a separate timer or `process.on("beforeExit")` handler. A `BufferedObserver` reference implementation is planned for the M4 testing SDK; until then, this is consumer responsibility.
@@ -711,7 +720,7 @@ The hash is cached per evaluation: all observer records emitted from a single `e
 
 ## Operational Readiness
 
-- **Observability:** `HOOK_KIT_VERBOSE=1` on the binary's environment emits a single stderr trace line per evaluation: event, tool, session, module count, decision kind, label, reason, time. Each decision can carry a `label` for source attribution. Broker state and ask channels are inspectable on disk: `cat ~/.cache/hook-kit/sessions/$SESSION_ID/audit.jsonl`. Git enrichment of AskRequest envelopes opts in via `HOOK_KIT_ENRICH_GIT=1`. Structured per-decision streams are available via `DecisionObserver` — see § Observability for the contract.
+- **Observability:** `HOOK_KIT_VERBOSE=1` on the binary's environment emits a single stderr trace line per evaluation: event, tool, session, module count, decision kind, label, reason, time. Each decision can carry a `label` for source attribution. Broker state and ask channels are inspectable on disk: `cat ~/.cache/hook-kit/sessions/$SESSION_ID/audit.jsonl`. Git enrichment of AskRequest envelopes opts in via `HOOK_KIT_ENRICH_GIT=1`. Structured per-decision streams are available via `DecisionObserver`, or as a JSONL file via `HOOK_KIT_DECISION_LOG=<path>` — see § Observability for the contract.
 - **Failure modes:**
   - shell-AST WASM fails to load → all command/pipe/redirect rules return `null` (silent), stderr warning.
   - tmpdir/cache write fails → state lost, hook returns `null` (silent).

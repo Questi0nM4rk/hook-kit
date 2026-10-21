@@ -29,6 +29,7 @@ import {
 } from "../core/annotations.js";
 import { formatErrorLine, ShellAstParseError } from "../core/errors.js";
 import type { HookEvent, HookModule, Terminal } from "../core/types.js";
+import { withEnvDecisionLog } from "../engine/decision-log.js";
 import { type EvaluateOptions, evaluate } from "../engine/index.js";
 import { emitVerbose, isVerbose } from "../engine/trace.js";
 import { VERSION } from "../version.js";
@@ -172,7 +173,10 @@ export async function runShell(
   const verbose = isVerbose();
   const startedAt = verbose ? performance.now() : 0;
 
-  const outcome = await evaluate(event, modules, opts);
+  const decisionLog = withEnvDecisionLog(opts);
+  const logStartedAt = performance.now();
+  const outcome = await evaluate(event, modules, decisionLog.opts);
+  decisionLog.finish(event, outcome, logStartedAt);
 
   if (verbose) {
     const durationMs = Math.round(performance.now() - startedAt);

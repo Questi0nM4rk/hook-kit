@@ -85,6 +85,9 @@ If a rule throws, the parser fails to load or the state store cannot write, the 
 The exception is `ask` with a broken askpass or no listener, which denies. Rules that must never be bypassed belong in the harness's own deny list.
 The known gaps are listed under Status.
 
+Decision log (experimental): set `HOOK_KIT_DECISION_LOG=/path/decisions.jsonl` and `hk` appends one JSON line per decision plus one `kind:"evaluation"` line per call with the final `allow`, `ask` or `deny`, so a dashboard can count allows.
+The same sink is exported as `jsonlDecisionLog(path)` for library use. The line shapes are in [docs/SPEC.md](docs/SPEC.md) under Observability.
+
 Used by [ai-guardrails](https://github.com/Questi0nM4rk/ai-guardrails).
 
 More in [docs/architecture.md](docs/architecture.md) and [docs/guide.md](docs/guide.md).

@@ -233,7 +233,7 @@ function keepOnlyErrors(anns: readonly Annotation[]): Annotation[] {
  *  populate `DecisionEventRecord.event.toolInputHash`. Engine policy: the raw
  *  `toolInput` is NOT logged by default; observers correlate with the harness
  *  call via this hash + timestamp + sessionId. */
-function hashToolInput(toolInput: Readonly<Record<string, unknown>>): string {
+export function hashToolInput(toolInput: Readonly<Record<string, unknown>>): string {
   return createHash("sha256").update(JSON.stringify(toolInput)).digest("hex");
 }
 

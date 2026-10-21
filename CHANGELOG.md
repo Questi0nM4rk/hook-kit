@@ -14,6 +14,13 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Version
 
 ### Added
 
+- **JSONL decision log (EXPERIMENTAL).** `HOOK_KIT_DECISION_LOG=<path>` makes `hk`
+  and `run()` append one `kind:"decision"` line per `DecisionEventRecord` and one
+  `kind:"evaluation"` summary line per call (final `allow`/`ask`/`deny`, so allows
+  are countable). Exported for library use as `jsonlDecisionLog(path)`. A failed
+  write surfaces as an `ObserverError` / `FileWriteError` line, never silently.
+  Contract: `docs/SPEC.md` § Observability.
+
 - **Unknown-is-not-safe command gating (`SecurityOptions`).** The engine now
   ESCALATES on uncertainty instead of failing open: unparsable commands, opaque
   inline-shell bodies, dynamic command words, and unresolvable flag values route
