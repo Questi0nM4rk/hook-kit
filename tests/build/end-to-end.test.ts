@@ -97,7 +97,7 @@ describe("hook-kit build — end to end", () => {
   );
 
   test(
-    "compiled binary exits 0 silent on empty stdin (fail-open)",
+    "compiled binary denies (exit 2) on empty stdin: malformed input is an internal error",
     async () => {
       const staged = await stageBinary({
         hooksFixture: FIXTURE_HOOKS_TS,
@@ -107,8 +107,8 @@ describe("hook-kit build — end to end", () => {
       });
       try {
         const r = await staged.runStdin("");
-        expect(r.exit).toBe(0);
-        expect(r.stdout).toBe("");
+        expect(r.exit).toBe(2);
+        expect(r.stderr).toContain("HookInputError");
       } finally {
         staged.cleanup();
       }

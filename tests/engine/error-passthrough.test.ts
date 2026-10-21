@@ -23,6 +23,7 @@ import { createModule } from "../../src/core/module.js";
 import type { Rule } from "../../src/core/types.js";
 import { runModule } from "../../src/engine/index.js";
 import { TmpdirStore } from "../../src/state/tmpdir-store.js";
+import { INTERNAL_ERROR_ALLOW } from "../_helpers.js";
 
 /** A rule that always throws the given HookKitError on evaluation. Used to
  *  drive the engine's passthrough branch without depending on filesystem
@@ -41,7 +42,7 @@ describe("engine — HookKitError thrown from rule passes through as the specifi
     const mod = createModule({ id: "x", name: "x", events: ["PreToolUse"], matchers: ["Bash"] }, [
       throwingRule(new FileReadError("/tmp/missing", new Error("ENOENT"))),
     ]);
-    const outcome = await runModule({ module: mod, command: "echo hi" });
+    const outcome = await runModule({ module: mod, command: "echo hi", ...INTERNAL_ERROR_ALLOW });
     const errors = outcome.annotations.filter((a) => a.kind === "error");
     expect(errors).toHaveLength(1);
     const err = errors[0];
@@ -65,7 +66,7 @@ describe("engine — HookKitError thrown from rule passes through as the specifi
         throwingRule(err),
       ]);
       // biome-ignore lint/performance/noAwaitInLoops: table-driven test — each row exercises a distinct error class; parallelizing would lose per-case attribution on failure.
-      const outcome = await runModule({ module: mod, command: "echo hi" });
+      const outcome = await runModule({ module: mod, command: "echo hi", ...INTERNAL_ERROR_ALLOW });
       const ann = outcome.annotations.find((a) => a.kind === "error");
       if (ann?.kind !== "error") {
         throw new Error(`expected error annotation for ${code}`);
@@ -83,7 +84,7 @@ describe("engine — HookKitError thrown from rule passes through as the specifi
         },
       },
     ]);
-    const outcome = await runModule({ module: mod, command: "echo hi" });
+    const outcome = await runModule({ module: mod, command: "echo hi", ...INTERNAL_ERROR_ALLOW });
     const ann = outcome.annotations.find((a) => a.kind === "error");
     if (ann?.kind !== "error") {
       throw new Error("expected error annotation");
@@ -115,6 +116,7 @@ describe("content() — readFileSync failure surfaces as FileReadError annotatio
       content().validate(() => null),
     ]);
     const outcome = await runModule({
+      ...INTERNAL_ERROR_ALLOW,
       module: mod,
       event: {
         eventName: "PostToolUse",
@@ -151,7 +153,12 @@ describe("engine flush — state.flush throwing HookKitError surfaces specific c
     const mod = createModule({ id: "x", name: "x", events: ["PreToolUse"], matchers: ["Bash"] }, [
       { kind: "noop", evaluate: () => null },
     ]);
-    const outcome = await runModule({ module: mod, command: "echo hi", state: store });
+    const outcome = await runModule({
+      module: mod,
+      command: "echo hi",
+      state: store,
+      ...INTERNAL_ERROR_ALLOW,
+    });
     const ann = outcome.annotations.find((a) => a.kind === "error");
     if (ann?.kind !== "error") {
       throw new Error("expected error annotation from flush");

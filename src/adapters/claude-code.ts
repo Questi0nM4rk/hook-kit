@@ -11,6 +11,8 @@ import {
   type NonErrorAnnotation,
   partitionAnnotations,
 } from "../core/annotations.js";
+import { formatErrorLine, HookInputError, toHookKitError } from "../core/errors.js";
+import { type EscalationDecision, internalErrorTerminal } from "../core/security.js";
 import type { EvaluationOutcome, HookEvent, Terminal } from "../core/types.js";
 import { callAskpass } from "../escalation/askpass.js";
 import { enrichGit, gitEnrichmentEnabled } from "../escalation/enrich-git.js";
@@ -248,9 +250,40 @@ function denyOutput(reason: string, eventName: string): CcOutput {
 }
 
 /**
- * Parse a raw stdin string into a HookEvent. Throws on empty or
- * non-conforming input — `claudeCodeAdapter.readInput` catches and
- * delegates to handleError (exit 0).
+ * What the adapter emits when its own machinery failed (unreadable input, a
+ * throw in evaluate or writeOutput) under `policy`: `deny` → stderr + exit 2
+ * (CC blocks the call and shows stderr to the agent), `ask` → a native
+ * `permissionDecision: "ask"`, `allow` → the error line only, exit 0. The
+ * event is unknown at this point, so the output never depends on it.
+ * @experimental @since 0.9.0
+ */
+export function ccErrorOutput(error: unknown, policy: EscalationDecision = "deny"): CcOutput {
+  const err = toHookKitError(error, "claude-code adapter");
+  const errorLine = formatErrorLine(err);
+  const terminal = internalErrorTerminal(policy, [err]);
+  if (terminal === null) {
+    return { stdout: "", stderr: errorLine, exitCode: 0 };
+  }
+  if (terminal.kind === "deny") {
+    return { stdout: "", stderr: `${errorLine}${terminal.reason}\n`, exitCode: 2 };
+  }
+  return {
+    stdout: JSON.stringify({
+      hookSpecificOutput: {
+        hookEventName: "PreToolUse",
+        permissionDecision: "ask",
+        permissionDecisionReason: terminal.reason,
+      },
+    }),
+    stderr: errorLine,
+    exitCode: 0,
+  };
+}
+
+/**
+ * Parse a raw stdin string into a HookEvent. Throws a `HookInputError` on
+ * empty or non-conforming input — `run()` routes it to `handleError`, which
+ * denies under the default `onInternalError` policy.
  *
  * `HookEvent.raw` carries the original parsed JSON (pre-Zod) so custom
  * rules can read extra fields the harness layered on top of the
@@ -260,10 +293,16 @@ function denyOutput(reason: string, eventName: string): CcOutput {
 export function parseHookInput(rawText: string): HookEvent {
   const trimmed = rawText.trim();
   if (trimmed === "") {
-    throw new Error("[hook-kit] empty stdin");
+    throw new HookInputError(new Error("empty stdin"));
   }
-  const json: unknown = JSON.parse(trimmed);
-  const parsed = HookInputSchema.parse(json);
+  let json: unknown;
+  let parsed: z.infer<typeof HookInputSchema>;
+  try {
+    json = JSON.parse(trimmed);
+    parsed = HookInputSchema.parse(json);
+  } catch (cause) {
+    throw new HookInputError(cause);
+  }
   const original =
     typeof json === "object" && json !== null && !Array.isArray(json)
       ? (json as Readonly<Record<string, unknown>>)
@@ -303,9 +342,13 @@ export const claudeCodeAdapter: ProtocolAdapter = {
     }
     process.exit(out.exitCode);
   },
-  handleError(_error: unknown): void {
-    // Iron Law 4: never crash, never block.
-    process.exit(0);
+  handleError(error: unknown, policy?: EscalationDecision): void {
+    const out = ccErrorOutput(error, policy);
+    if (out.stdout !== "") {
+      process.stdout.write(out.stdout);
+    }
+    process.stderr.write(out.stderr);
+    process.exit(out.exitCode);
   },
 };
 

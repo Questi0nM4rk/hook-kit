@@ -12,6 +12,7 @@ describe("security profiles", () => {
       onUnparsable: "ask",
       onDepthExceeded: "ask",
       onEngineUnavailable: "deny-all",
+      onInternalError: "deny",
     });
   });
 
@@ -21,6 +22,7 @@ describe("security profiles", () => {
       onUnparsable: "deny",
       onDepthExceeded: "deny",
       onEngineUnavailable: "deny-all",
+      onInternalError: "deny",
     });
   });
 });

@@ -23,6 +23,7 @@ import {
 } from "../core/errors.js";
 import {
   escalate,
+  internalErrorTerminal,
   isUncertaintyDecision,
   type SecurityOptions,
   STRICT_BUT_ASKS,
@@ -81,7 +82,9 @@ export interface EvaluateOptions {
    *  values the parser cannot statically certify (dynamic args, unparsable
    *  commands, recursion-depth exhaustion, engine unavailability). Default-
    *  filled to `STRICT_BUT_ASKS` at engine entry. Spread a profile to override
-   *  a single knob: `{ ...STRICT_BUT_ASKS, onUnparsable: "deny" }`. */
+   *  a single knob: `{ ...STRICT_BUT_ASKS, onUnparsable: "deny" }`. An
+   *  internal failure (rule throw, state flush, observer, non-syntax parse
+   *  error) follows `security.onInternalError` (default `deny`). */
   readonly security?: SecurityOptions;
 }
 
@@ -211,7 +214,10 @@ function defaultBashEvent(command: string): HookEvent {
  *   rule's evaluate()). Caught from: rule throws (HookKitError passed
  *   through; non-HookKit wrapped as RuleEvaluationError), shell-ast parse
  *   failures (ShellAstParseError, except ParseSyntaxError which is normal
- *   malformed user input), and state.flush failures (StateStoreError).
+ *   malformed user input), state.flush failures (StateStoreError) and
+ *   observer throws (ObserverError). Each such failure also yields a
+ *   terminal per `security.onInternalError` (default `deny`, fail closed;
+ *   `ask`; `allow` keeps the annotation only).
  *
  * See docs/SPEC.md § Engine for the full contract.
  * @stable @since 1.0.0
@@ -303,11 +309,11 @@ interface NotifyForArgs {
  *  the calling site keeps running and subsequent observers in the same array
  *  still fire. Per-observer throws DO NOT short-circuit the loop: an observer
  *  that throws is logged, then iteration continues to the next observer. The
- *  decision itself is unaffected (fail-open at the observer boundary). */
+ *  failure is collected so `onInternalError` decides the outcome. */
 function notifyObservers(
   observers: readonly DecisionObserver[],
   record: DecisionEventRecord,
-  annotations: Annotation[],
+  sink: FailureSink,
 ): void {
   for (let i = 0; i < observers.length; i++) {
     const observer = observers[i];
@@ -317,9 +323,18 @@ function notifyObservers(
     try {
       observer.onDecision(record);
     } catch (cause) {
-      annotations.push(errorAnnotation(new ObserverError(i, cause)));
+      const err = new ObserverError(i, cause);
+      sink.annotations.push(errorAnnotation(err));
+      sink.internalErrors.push(err);
     }
   }
+}
+
+/** Where a frame collects what failed: the `error` annotations that always
+ *  surface, and the errors `onInternalError` is applied to at the exit. */
+interface FailureSink {
+  readonly annotations: Annotation[];
+  readonly internalErrors: HookKitError[];
 }
 
 // biome-ignore lint/complexity/noExcessiveCognitiveComplexity: engine evaluator — module/rule iteration + decision merging + annotation accumulation + recursion bookkeeping form one transactional pipeline; splitting loses ordering invariants.
@@ -330,6 +345,8 @@ async function evaluateInternal(
   internal: InternalState,
 ): Promise<EvaluationOutcome> {
   const annotations: Annotation[] = [];
+  const internalErrors: HookKitError[] = [];
+  const sink: FailureSink = { annotations, internalErrors };
   let terminal: Terminal | null = null;
 
   const state = opts.state ?? noopState;
@@ -359,6 +376,11 @@ async function evaluateInternal(
   let notifyEscalation: (ruleKind: string, esc: Terminal | null) => void = () => {
     /* noop when observersActive=false; closure replaced below */
   };
+  // The terminal `onInternalError` produced from this frame's failures, as an
+  // observer record tagged reasonKind:"internal-error" (engine-produced).
+  let notifyInternalTerminal: (t: Terminal) => void = () => {
+    /* noop when observersActive=false; closure replaced below */
+  };
   if (observersActive) {
     // Cache the toolInputHash per evaluation: multiple decisions in this
     // frame share the same input → compute once, reuse for every record.
@@ -382,7 +404,7 @@ async function evaluateInternal(
           ...(args.label === undefined ? {} : { label: args.label }),
           timingMs: args.timingMs,
         }),
-        annotations,
+        sink,
       );
     };
     // Engine-emitted errors have no rule context; use the synthetic
@@ -400,6 +422,16 @@ async function evaluateInternal(
     // ruleId + timingMs=0 convention; reasonKind:"uncertainty" lets SA-10 noise
     // tuning treat them like builder-emitted escalations. `allow` (esc=null)
     // surfaces nothing, so no record is emitted.
+    notifyInternalTerminal = (t): void => {
+      notifyFor({
+        ruleId: "<engine>:internal-error",
+        ruleKind: "internal-error",
+        decision: t.kind,
+        reasonKind: "internal-error",
+        reason: t.reason,
+        timingMs: 0,
+      });
+    };
     notifyEscalation = (ruleKind, esc): void => {
       if (esc === null) {
         return;
@@ -423,8 +455,24 @@ async function evaluateInternal(
       const err =
         cause instanceof HookKitError ? cause : new StateStoreError("flush", undefined, cause);
       annotations.push(errorAnnotation(err));
+      internalErrors.push(err);
       notifyEngineError("state-flush", err);
     }
+  };
+
+  /** Exit for every non-deny return: fold this frame's internal failures into
+   *  the outcome per `onInternalError`. deny wins over any terminal; ask is
+   *  first-ask-wins; allow (null) leaves the outcome to the annotations. */
+  const finish = (term: Terminal | null, anns: Annotation[]): EvaluationOutcome => {
+    const internalTerminal = internalErrorTerminal(ctx.security.onInternalError, internalErrors);
+    if (internalTerminal === null) {
+      return { terminal: term, annotations: anns };
+    }
+    notifyInternalTerminal(internalTerminal);
+    if (internalTerminal.kind === "deny") {
+      return { terminal: internalTerminal, annotations: keepOnlyErrors(anns) };
+    }
+    return { terminal: term ?? internalTerminal, annotations: anns };
   };
 
   /** Drain any errors captured by the EvalContext (currently: shell-ast parse
@@ -433,6 +481,9 @@ async function evaluateInternal(
   const drainContextErrors = (): void => {
     for (const err of drainErrors()) {
       annotations.push(errorAnnotation(err));
+      if (getParseFailure() === "internal") {
+        internalErrors.push(err);
+      }
       notifyEngineError("shell-ast", err);
     }
   };
@@ -472,11 +523,12 @@ async function evaluateInternal(
         // HookKitError thrown from a rule (e.g., FileReadError from content())
         // is surfaced as that specific class. Anything else means the rule
         // itself has a bug — wrap as RuleEvaluationError so the failure is
-        // attributed to the rule, not silently swallowed (Iron Law 4 stays:
-        // we don't block the user, but the error is visible).
+        // attributed to the rule, not silently swallowed. The failure is
+        // collected and `onInternalError` decides at the exit (default deny).
         const err =
           cause instanceof HookKitError ? cause : new RuleEvaluationError(rule.kind, cause);
         annotations.push(errorAnnotation(err));
+        internalErrors.push(err);
         const errTimingMs = observersActive ? performance.now() - ruleStart : 0;
         notifyFor({
           ruleId,
@@ -562,7 +614,7 @@ async function evaluateInternal(
       if (esc?.kind === "deny") {
         return { terminal: esc, annotations: keepOnlyErrors(annotations) };
       }
-      return { terminal: esc ?? terminal, annotations };
+      return finish(esc ?? terminal, annotations);
     }
     const ast = await ctx.getBashAst();
     if (ast !== null) {
@@ -584,6 +636,9 @@ async function evaluateInternal(
           if (annotate) {
             const err = new ShellAstParseError(command, cause);
             annotations.push(errorAnnotation(err));
+            if (failure === "internal") {
+              internalErrors.push(err);
+            }
             notifyEngineError("shell-ast", err);
           }
           if (failure === "engine-unavailable" && ctx.security.onEngineUnavailable === "deny-all") {
@@ -602,8 +657,8 @@ async function evaluateInternal(
               annotations: keepOnlyErrors(annotations),
             };
           }
-          // allow-all (or a non-WASM unexpected throw): fail open — skip this
-          // call's recursion, the annotation already surfaced the failure.
+          // allow-all, or a non-WASM unexpected throw (collected above for
+          // onInternalError): skip this call's recursion.
           continue;
         }
         // SA-02: a shell-interpreter layer with a DYNAMIC body (eval "$X",
@@ -666,7 +721,7 @@ async function evaluateInternal(
   // evaluating. engine-unavailable fails CLOSED (deny-all) by default — a dead
   // shell-AST engine can inspect nothing; unparsable escalates per onUnparsable
   // (ask by default). Both are distinct from a genuine deny a rule already
-  // produced (handled above) and from infra fail-open (rule throw / state I/O).
+  // produced (handled above) and from internal failures (rule throw / state I/O, handled by `finish`).
   const parseFailure = getParseFailure();
   // A dead engine fails closed regardless of any non-deny terminal a custom
   // (non-AST) rule may have produced — deny-all overrides ask. (No deny can
@@ -706,7 +761,7 @@ async function evaluateInternal(
   }
 
   await flushState();
-  return { terminal, annotations };
+  return finish(terminal, annotations);
 }
 
 /** Route a thrown `parse()` error into the SA-03 buckets (kept out of
@@ -715,10 +770,12 @@ async function evaluateInternal(
  *    fail-per-onEngineUnavailable).
  *  - `ParseSyntaxError` → `unparsable` (no annotation — not infra — but
  *    escalate per onUnparsable; shell-ast may reject what bash would run).
- *  - anything else → unexpected; surface an annotation, no policy mark
- *    (legacy fail-open). */
+ *  - anything else → `internal`: surface an annotation and apply
+ *    `onInternalError`. */
+type ParseFailure = "unparsable" | "engine-unavailable" | "internal" | null;
+
 function classifyParseError(cause: unknown): {
-  failure: "unparsable" | "engine-unavailable" | null;
+  failure: ParseFailure;
   annotate: boolean;
 } {
   if (cause instanceof WasmLoadError || cause instanceof WasmRuntimeError) {
@@ -727,7 +784,62 @@ function classifyParseError(cause: unknown): {
   if (cause instanceof ParseSyntaxError) {
     return { failure: "unparsable", annotate: false };
   }
-  return { failure: null, annotate: true };
+  return { failure: "internal", annotate: true };
+}
+
+/**
+ * Fold a failure that happened OUTSIDE `evaluate()` (input read, the evaluate
+ * call itself, a decision-log summary write, an entrypoint load) into an
+ * outcome, through the same `onInternalError` policy the engine applies
+ * inside: the error annotation always, plus a deny / ask terminal unless the
+ * policy is `allow`. A deny replaces any terminal; an ask never replaces one.
+ * Observers get an `error` record and, when a terminal is produced, a record
+ * tagged `reasonKind: "internal-error"`; an observer that throws here is
+ * surfaced as an `ObserverError` annotation (the terminal stands).
+ *
+ * Reason: the one place entry points (`run`, `runShell`) share so every
+ * internal failure takes the same path as the in-engine ones.
+ * @internal
+ */
+export function withInternalFailure(
+  outcome: EvaluationOutcome,
+  event: HookEvent,
+  err: HookKitError,
+  opts: EvaluateOptions,
+): EvaluationOutcome {
+  const annotations = [...outcome.annotations, errorAnnotation(err)];
+  const terminal = internalErrorTerminal((opts.security ?? STRICT_BUT_ASKS).onInternalError, [err]);
+  const obs = opts.observers ?? [];
+  if (obs.length > 0) {
+    const sink: FailureSink = { annotations, internalErrors: [] };
+    const base = {
+      event,
+      toolInputHash: hashToolInput(event.toolInput),
+      ruleId: "<engine>:internal-error",
+      ruleKind: "internal-error",
+      timingMs: 0,
+    };
+    notifyObservers(obs, buildRecord({ ...base, decision: "error", reason: err.message }), sink);
+    if (terminal !== null) {
+      notifyObservers(
+        obs,
+        buildRecord({
+          ...base,
+          decision: terminal.kind,
+          reasonKind: "internal-error",
+          reason: terminal.reason,
+        }),
+        sink,
+      );
+    }
+  }
+  if (terminal === null) {
+    return { terminal: outcome.terminal, annotations };
+  }
+  if (terminal.kind === "deny") {
+    return { terminal, annotations: keepOnlyErrors(annotations) };
+  }
+  return { terminal: outcome.terminal ?? terminal, annotations };
 }
 
 /**
@@ -753,16 +865,16 @@ function buildEvalContext(
 ): {
   ctx: EvalContext;
   drainErrors: () => HookKitError[];
-  getParseFailure: () => "unparsable" | "engine-unavailable" | null;
+  getParseFailure: () => ParseFailure;
 } {
   let cached: ShellFile | null | undefined;
   const errors: HookKitError[] = [];
   // SA-03: distinguish "command can't be parsed" (ParseSyntaxError → escalate
   // per onUnparsable) from "the shell-AST engine itself is unavailable" (WASM
   // load/runtime failure → fail per onEngineUnavailable) from a genuine
-  // unexpected infra error (legacy fail-open). Set only when parse() is
+  // unexpected error (`internal` → onInternalError). Set only when parse() is
   // actually attempted, so an evaluation that never needs the AST is unaffected.
-  let parseFailure: "unparsable" | "engine-unavailable" | null = null;
+  let parseFailure: ParseFailure = null;
   return {
     ctx: {
       state,

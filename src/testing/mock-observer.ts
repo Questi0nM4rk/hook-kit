@@ -11,7 +11,7 @@ import type { DecisionEventRecord, DecisionObserver } from "../core/types.js";
  *  @stable @since 1.0.0 */
 export interface MockObserverOpts {
   /** When set, the observer throws on every record where the predicate
-   *  returns `true`. Used to exercise the engine's observer-throw fail-open
+   *  returns `true`. Used to exercise the engine's observer-throw
    *  path. The thrown Error message is `"mock-observer: throwOn fired"`. */
   readonly throwOn?: (record: DecisionEventRecord) => boolean;
 }

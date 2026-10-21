@@ -33,10 +33,13 @@ export { ask, deny, note, warning } from "./core/decision.js";
 // channel rather than swallowing them.
 export type { HookKitErrorCode } from "./core/errors.js";
 export {
+  ConfigError,
   EnvelopeValidationError,
   FileReadError,
   FileWriteError,
+  HookInputError,
   HookKitError,
+  InternalError,
   JsonParseError,
   ObserverError,
   ProcessSpawnError,

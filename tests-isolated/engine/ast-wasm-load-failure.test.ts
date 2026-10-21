@@ -165,3 +165,60 @@ describe("BUG 11 — deep-unwrap throw routes to engine-unavailable fail-closed"
     expect(outcome.annotations.filter((a) => a.kind === "error")).toHaveLength(1);
   });
 });
+
+describe("an unexpected parse failure (not WASM, not syntax) follows onInternalError", () => {
+  // `parse` throws a plain Error: shell-ast broke for a reason the SA-03
+  // buckets do not name. The ShellAstParseError annotation surfaces, and the
+  // policy decides (deny by default; ask; allow keeps the old silent pass).
+  const policies = [
+    [undefined, "deny"],
+    ["ask", "ask"],
+    ["allow", undefined],
+  ] as const;
+
+  describe("parse() throws", () => {
+    beforeEach(() => {
+      // eslint-disable-next-line @typescript-eslint/require-await -- mocked parse keeps the async signature; an async throw rejects the awaited Promise.
+      parseImpl = async () => {
+        throw new Error("test injection: parser exploded");
+      };
+    });
+
+    for (const [policy, kind] of policies) {
+      test(`policy ${policy ?? "default"} → ${kind ?? "no terminal"}`, async () => {
+        const outcome = await evaluate(bashEvent("rm -rf /"), [denyRm], {
+          security: {
+            ...STRICT_BUT_ASKS,
+            ...(policy === undefined ? {} : { onInternalError: policy }),
+          },
+        });
+        expect(outcome.terminal?.kind).toBe(kind);
+        expect(outcome.annotations.filter((a) => a.kind === "error")).toHaveLength(1);
+        if (outcome.terminal !== null) {
+          expect(outcome.terminal.reason).toContain("ShellAstParseError");
+        }
+      });
+    }
+  });
+
+  describe("the deep-unwrap re-parse throws", () => {
+    beforeEach(() => {
+      // eslint-disable-next-line @typescript-eslint/require-await -- same as above, for the deep-unwrap seam.
+      unwrapDeepParsedImpl = async () => {
+        throw new Error("test injection: unwrap exploded");
+      };
+    });
+
+    for (const [policy, kind] of policies) {
+      test(`policy ${policy ?? "default"} → ${kind ?? "no terminal"}`, async () => {
+        const outcome = await evaluate(bashEvent("bash -c 'rm -rf /'"), [denyRm], {
+          security: {
+            ...STRICT_BUT_ASKS,
+            ...(policy === undefined ? {} : { onInternalError: policy }),
+          },
+        });
+        expect(outcome.terminal?.kind).toBe(kind);
+      });
+    }
+  });
+});

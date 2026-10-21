@@ -28,8 +28,9 @@ describe("run() — adapter round-trip", () => {
     expect(state.outcome.terminal).toBeNull();
   });
 
-  test("delegates readInput failure to handleError (fail-open)", async () => {
+  test("delegates readInput failure to handleError with the default deny policy", async () => {
     let captured: unknown;
+    let capturedPolicy: unknown;
     const adapter: ProtocolAdapter = {
       // eslint-disable-next-line @typescript-eslint/require-await -- async throw is the test fixture's whole point: ProtocolAdapter contract returns Promise<HookEvent>; sync throw would bypass the engine's promise-rejection handling path the test is asserting against.
       readInput: async () => {
@@ -38,12 +39,14 @@ describe("run() — adapter round-trip", () => {
       writeOutput: () => {
         throw new Error("should not be called");
       },
-      handleError: (e: unknown) => {
+      handleError: (e: unknown, policy?: unknown) => {
         captured = e;
+        capturedPolicy = policy;
       },
     };
     await run([], adapter);
-    expect((captured as Error).message).toBe("stdin broken");
+    expect((captured as Error).message).toContain("stdin broken");
+    expect(capturedPolicy).toBe("deny");
   });
 
   test("captures path() rule decisions through the same flow", async () => {

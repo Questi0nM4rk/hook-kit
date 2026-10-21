@@ -30,7 +30,7 @@ import type { DecisionEventRecord, HookModule } from "../../src/core/types.js";
 import { evaluate } from "../../src/engine/index.js";
 import { mockAskpass } from "../../src/testing/mock-askpass.js";
 import { mockObserver } from "../../src/testing/mock-observer.js";
-import { bashEvent } from "../_helpers.js";
+import { bashEvent, INTERNAL_ERROR_ALLOW } from "../_helpers.js";
 
 const ASK_MODULE: HookModule = createModule(
   {
@@ -170,7 +170,10 @@ describe("M1.4 escalation e2e — triple-window (protocol + observer + adapter)"
       throwOn: (r: DecisionEventRecord) => r.decision === "ask",
     });
     const event = bashEvent("git push --force");
-    const outcome = await evaluate(event, [ASK_MODULE], { observers: [obs] });
+    const outcome = await evaluate(event, [ASK_MODULE], {
+      observers: [obs],
+      ...INTERNAL_ERROR_ALLOW,
+    });
 
     expect(outcome.terminal?.kind).toBe("ask");
     const errors = outcome.annotations.filter((a) => a.kind === "error");

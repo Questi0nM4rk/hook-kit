@@ -13,7 +13,7 @@ import { ask, deny } from "../../src/core/decision.js";
 import type { Rule } from "../../src/core/types.js";
 import { evaluate } from "../../src/engine/index.js";
 import { mockObserver } from "../../src/testing/mock-observer.js";
-import { bashEvent, moduleWith } from "../_helpers.js";
+import { bashEvent, INTERNAL_ERROR_ALLOW, moduleWith } from "../_helpers.js";
 
 const event = bashEvent("echo hi");
 
@@ -83,7 +83,7 @@ describe("observer — throw safety", () => {
     const outcome = await evaluate(
       event,
       [moduleWith([ruleWith("first", ask("first")), ruleWith("second", ask("second"))])],
-      { observers: [throwing] },
+      { observers: [throwing], ...INTERNAL_ERROR_ALLOW },
     );
 
     // First ask wins, merge policy unaffected.

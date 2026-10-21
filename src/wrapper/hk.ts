@@ -17,6 +17,9 @@
 // `error` annotations (engine-emitted on infra failures) ALWAYS go to stderr
 // regardless of terminal decision — they're hook-health output, never rule
 // output. They survive deny so a crashed rule alongside a deny still surfaces.
+// An infra failure also yields a terminal per `security.onInternalError`
+// (default deny: the command does not run); `HOOK_KIT_ON_INTERNAL_ERROR`
+// overrides it.
 //
 // `<prefix>` is the user-supplied decision label when present (e.g.
 // `[my-plugin]`), or `[hook-kit]` when no label is set.
@@ -27,10 +30,11 @@ import {
   formatNonErrorAnnotation,
   partitionAnnotations,
 } from "../core/annotations.js";
-import { formatErrorLine, ShellAstParseError } from "../core/errors.js";
-import type { HookEvent, HookModule, Terminal } from "../core/types.js";
+import { formatErrorLine, ShellAstParseError, toHookKitError } from "../core/errors.js";
+import { withEnvSecurity } from "../core/security.js";
+import type { EvaluationOutcome, HookEvent, HookModule, Terminal } from "../core/types.js";
 import { withEnvDecisionLog } from "../engine/decision-log.js";
-import { type EvaluateOptions, evaluate } from "../engine/index.js";
+import { type EvaluateOptions, evaluate, withInternalFailure } from "../engine/index.js";
 import { emitVerbose, isVerbose } from "../engine/trace.js";
 import { VERSION } from "../version.js";
 
@@ -49,14 +53,19 @@ Output convention:
     command output            (the AI sees the labels above the separator)
   stdout + exit 1          → needs review (ask)
   stderr + exit 2          → denied
-  stderr 'error:' line     → hook-infra failure (always visible, never blocks
-                              an otherwise-allowed command)
+  stderr 'error:' line     → hook-infra failure (always visible); the command
+                              is denied unless HOOK_KIT_ON_INTERNAL_ERROR=allow
 `;
 
 /** @stable @since 1.0.0 */
 export interface RunShellOptions extends EvaluateOptions {
   /** Override the version string for `--version`. Defaults to package.json. */
   readonly version?: string;
+  /** An error from before `runShell()` could start (the compiled binary's
+   *  entrypoint failed to load). Treated as an internal error under
+   *  `security.onInternalError` instead of crashing with exit 1.
+   *  @experimental @since 0.9.0 */
+  readonly startupError?: unknown;
 }
 
 interface ParsedArgs {
@@ -173,10 +182,29 @@ export async function runShell(
   const verbose = isVerbose();
   const startedAt = verbose ? performance.now() : 0;
 
-  const decisionLog = withEnvDecisionLog(opts);
+  const { startupError, version: _version, ...evalOpts } = opts;
+  const configured = withEnvSecurity(evalOpts);
+  const decisionLog = withEnvDecisionLog(configured.opts);
   const logStartedAt = performance.now();
-  const outcome = await evaluate(event, modules, decisionLog.opts);
-  decisionLog.finish(event, outcome, logStartedAt);
+  const empty: EvaluationOutcome = { terminal: null, annotations: [] };
+  let outcome: EvaluationOutcome;
+  if (configured.configError !== null) {
+    outcome = withInternalFailure(empty, event, configured.configError, decisionLog.opts);
+  } else if (startupError === undefined) {
+    try {
+      outcome = await evaluate(event, modules, decisionLog.opts);
+    } catch (error) {
+      const err = toHookKitError(error, "evaluate");
+      outcome = withInternalFailure(empty, event, err, decisionLog.opts);
+    }
+    const logError = decisionLog.finish(event, outcome, logStartedAt);
+    if (logError !== null) {
+      outcome = withInternalFailure(outcome, event, logError, decisionLog.opts);
+    }
+  } else {
+    const err = toHookKitError(startupError, "load entrypoint");
+    outcome = withInternalFailure(empty, event, err, decisionLog.opts);
+  }
 
   if (verbose) {
     const durationMs = Math.round(performance.now() - startedAt);

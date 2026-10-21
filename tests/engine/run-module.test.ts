@@ -9,6 +9,7 @@ import { cmd } from "../../src/builders/command.js";
 import { content } from "../../src/builders/content.js";
 import { createModule } from "../../src/core/module.js";
 import { runModule } from "../../src/engine/index.js";
+import { INTERNAL_ERROR_ALLOW } from "../_helpers.js";
 
 describe("runModule — test harness", () => {
   test("command shortcut: builds a PreToolUse Bash event from a string", async () => {
@@ -77,7 +78,11 @@ describe("runModule — test harness", () => {
         },
       },
     ]);
-    const outcome = await runModule({ module: mod, command: "echo hi" });
+    const outcome = await runModule({
+      module: mod,
+      command: "echo hi",
+      ...INTERNAL_ERROR_ALLOW,
+    });
     const errors = outcome.annotations.filter((a) => a.kind === "error");
     expect(errors).toHaveLength(1);
     const err = errors[0];

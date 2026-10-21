@@ -5,7 +5,7 @@
 
 import { appendFileSync, mkdirSync } from "node:fs";
 import { dirname } from "node:path";
-import { FileWriteError, formatErrorLine, HookKitError } from "../core/errors.js";
+import { FileWriteError, HookKitError } from "../core/errors.js";
 import type {
   DecisionEventRecord,
   DecisionObserver,
@@ -81,34 +81,38 @@ export function jsonlDecisionLog(path: string): JsonlDecisionLog {
 /** Entry-point wiring for `HOOK_KIT_DECISION_LOG=<path>`: returns the options
  *  with the log attached as an observer, and `finish` to call right after
  *  `evaluate()`. With the env unset, options pass through and `finish` is a
- *  no-op. A failed summary write is printed to stderr as a typed error line.
+ *  no-op returning `null`. A failed summary write is RETURNED as the typed
+ *  error, for the caller to apply `onInternalError` to (the log is part of
+ *  the audit trail, so its failure is an internal error, not a warning).
  *  @experimental @since 0.9.0 */
 export function withEnvDecisionLog<T extends EvaluateOptions>(
   opts: T,
   env: Readonly<Record<string, string | undefined>> = process.env,
 ): {
   readonly opts: T;
-  readonly finish: (event: HookEvent, outcome: EvaluationOutcome, startedAt: number) => void;
+  readonly finish: (
+    event: HookEvent,
+    outcome: EvaluationOutcome,
+    startedAt: number,
+  ) => HookKitError | null;
 } {
   const path = env.HOOK_KIT_DECISION_LOG;
   if (path === undefined || path === "") {
     return {
       opts,
-      finish: (): void => {
-        /* env unset: no log */
-      },
+      finish: (): null => null,
     };
   }
   const log = jsonlDecisionLog(path);
   return {
     opts: { ...opts, observers: [...(opts.observers ?? []), log] },
-    finish: (event, outcome, startedAt): void => {
+    finish: (event, outcome, startedAt): HookKitError | null => {
       try {
         log.summarize(event, outcome, Math.round(performance.now() - startedAt));
+        return null;
       } catch (err) {
         if (err instanceof HookKitError) {
-          process.stderr.write(formatErrorLine(err));
-          return;
+          return err;
         }
         throw err;
       }

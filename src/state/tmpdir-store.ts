@@ -4,7 +4,13 @@
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { emitErrorLine, FileReadError, FileWriteError, JsonParseError } from "../core/errors.js";
+import {
+  emitErrorLine,
+  FileReadError,
+  FileWriteError,
+  type HookKitError,
+  JsonParseError,
+} from "../core/errors.js";
 import type { StateStore } from "../core/types.js";
 
 /** @stable @since 1.0.0 */
@@ -49,19 +55,24 @@ const OPEN_PATHS = new Map<string, number>();
  * Error surfacing (0-silent-fails policy):
  *   - Constructor load failures emit a typed error line directly to stderr,
  *     then start with an empty map. (Construction has no EvaluationOutcome
- *     channel; we surface to stderr so the loss is still visible.)
+ *     channel; we surface to stderr so the loss is still visible.) The first
+ *     `flush()` then rewrites the file and throws the load error once, so the
+ *     engine applies `onInternalError` (default deny) to the lost state.
  *   - `flush()` throws `FileWriteError` on persistence failure. The engine
- *     catches and emits an `error` annotation.
+ *     catches, emits an `error` annotation and applies `onInternalError`.
  * @stable @since 1.0.0
  */
 export class TmpdirStore implements StateStore {
   private readonly file: string;
   private readonly data: Map<string, unknown>;
+  private loadError: HookKitError | undefined;
 
   constructor(opts: TmpdirStoreOptions) {
     const root = opts.root ?? tmpdir();
     this.file = join(root, `hook-kit-${opts.namespace}-${opts.sessionId}.json`);
-    this.data = loadOrEmpty(this.file);
+    const loaded = loadOrEmpty(this.file);
+    this.data = loaded.data;
+    this.loadError = loaded.error;
     registerOpenPath(this.file);
   }
 
@@ -90,6 +101,11 @@ export class TmpdirStore implements StateStore {
       writeFileSync(this.file, JSON.stringify(obj), "utf8");
     } catch (cause) {
       throw new FileWriteError(this.file, cause);
+    }
+    if (this.loadError !== undefined) {
+      const err = this.loadError;
+      this.loadError = undefined;
+      throw err;
     }
   }
 }
@@ -126,26 +142,31 @@ export function __resetOpenPathsForTests(): void {
   OPEN_PATHS.clear();
 }
 
-function loadOrEmpty(file: string): Map<string, unknown> {
+function loadOrEmpty(file: string): {
+  data: Map<string, unknown>;
+  error?: HookKitError;
+} {
   if (!existsSync(file)) {
-    return new Map();
+    return { data: new Map() };
   }
   let raw: string;
   try {
     raw = readFileSync(file, "utf8");
   } catch (cause) {
-    emitErrorLine(new FileReadError(file, cause));
-    return new Map();
+    const error = new FileReadError(file, cause);
+    emitErrorLine(error);
+    return { data: new Map(), error };
   }
   let parsed: unknown;
   try {
     parsed = JSON.parse(raw);
   } catch (cause) {
-    emitErrorLine(new JsonParseError(file, cause));
-    return new Map();
+    const error = new JsonParseError(file, cause);
+    emitErrorLine(error);
+    return { data: new Map(), error };
   }
   if (parsed === null || typeof parsed !== "object" || Array.isArray(parsed)) {
-    return new Map();
+    return { data: new Map() };
   }
-  return new Map(Object.entries(parsed as Record<string, unknown>));
+  return { data: new Map(Object.entries(parsed as Record<string, unknown>)) };
 }

@@ -46,8 +46,8 @@ describe("generateEntrypoint", () => {
       out: "/dist/hk",
       adapter: "shell",
     });
-    expect(src).toContain("[hook-kit] failed to load entrypoint");
-    expect(src).toContain("process.exit(1)");
+    expect(src).toContain("runShell([], { startupError: err })");
+    expect(src).not.toContain("process.exit(1)");
   });
 });
 

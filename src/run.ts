@@ -3,20 +3,46 @@
 
 import { preloadWasm, WasmLoadError, WasmRuntimeError } from "@questi0nm4rk/shell-ast";
 import type { ProtocolAdapter } from "./adapters/types.js";
-import { formatErrorLine, ShellAstParseError } from "./core/errors.js";
+import {
+  formatErrorLine,
+  type HookKitError,
+  ShellAstParseError,
+  toHookKitError,
+} from "./core/errors.js";
+import { STRICT_BUT_ASKS, withEnvSecurity } from "./core/security.js";
 import type { EvaluationOutcome, HookEvent, HookModule } from "./core/types.js";
 import { withEnvDecisionLog } from "./engine/decision-log.js";
-import { type EvaluateOptions, evaluate } from "./engine/index.js";
+import { type EvaluateOptions, evaluate, withInternalFailure } from "./engine/index.js";
 import { emitVerbose, isVerbose } from "./engine/trace.js";
 
 /** @stable @since 1.0.0 */
-export type RunOptions = EvaluateOptions;
+export interface RunOptions extends EvaluateOptions {
+  /** An error from before `run()` could start (the compiled binary's
+   *  entrypoint failed to load). Treated as an internal error under
+   *  `security.onInternalError` instead of crashing with exit 1.
+   *  @experimental @since 0.9.0 */
+  readonly startupError?: unknown;
+}
+
+/** Stand-in event for a failure before any event exists (unreadable input),
+ *  so the decision log still gets a record. */
+const NO_EVENT: HookEvent = {
+  eventName: "unknown",
+  sessionId: "",
+  cwd: "",
+  transcriptPath: "",
+  toolName: "",
+  toolInput: {},
+  raw: {},
+};
 
 /**
  * The compiled-binary entry point. Reads input via the adapter, runs the
  * engine against the supplied modules, and hands the EvaluationOutcome to
- * the adapter. Any error in either step routes to `adapter.handleError`
- * (Iron Law 4 fail-open).
+ * the adapter. Any failure in either step (and in the decision log, the
+ * entrypoint load, or an invalid `HOOK_KIT_ON_INTERNAL_ERROR`) is an
+ * internal error: it is recorded and routed to `adapter.handleError(error,
+ * policy)` with `security.onInternalError` (default `deny`, fail closed).
  *
  * When `HOOK_KIT_VERBOSE=1` is set, a single trace line is emitted to stderr
  * after evaluation: event, tool, session, module count, final outcome, time.
@@ -38,32 +64,58 @@ export async function run(
     }
   });
 
+  const { startupError, ...evalOpts } = opts;
+  const configured = withEnvSecurity(evalOpts);
+  const decisionLog = withEnvDecisionLog(configured.opts);
+  const policy = (decisionLog.opts.security ?? STRICT_BUT_ASKS).onInternalError;
+
+  // Every internal failure ends here: log it, then let the adapter render it.
+  const failInternal = async (err: HookKitError, event: HookEvent): Promise<void> => {
+    withInternalFailure({ terminal: null, annotations: [] }, event, err, decisionLog.opts);
+    await adapter.handleError(err, policy);
+  };
+
   let event: HookEvent;
   try {
     event = await adapter.readInput();
   } catch (error) {
-    await adapter.handleError(error);
+    await failInternal(toHookKitError(error, "readInput"), NO_EVENT);
+    return;
+  }
+
+  if (configured.configError !== null) {
+    await failInternal(configured.configError, event);
+    return;
+  }
+  if (startupError !== undefined) {
+    await failInternal(toHookKitError(startupError, "load entrypoint"), event);
     return;
   }
 
   const verbose = isVerbose();
   const startedAt = verbose ? performance.now() : 0;
 
-  const decisionLog = withEnvDecisionLog(opts);
   const logStartedAt = performance.now();
   let outcome: EvaluationOutcome;
   try {
     outcome = await evaluate(event, modules, decisionLog.opts);
   } catch (error) {
-    await adapter.handleError(error);
+    await failInternal(toHookKitError(error, "evaluate"), event);
     return;
   }
-  decisionLog.finish(event, outcome, logStartedAt);
+  const logError = decisionLog.finish(event, outcome, logStartedAt);
+  if (logError !== null) {
+    outcome = withInternalFailure(outcome, event, logError, decisionLog.opts);
+  }
 
   if (verbose) {
     const durationMs = Math.round(performance.now() - startedAt);
     emitVerbose(event, outcome, modules.length, durationMs);
   }
 
-  await adapter.writeOutput(outcome, event);
+  try {
+    await adapter.writeOutput(outcome, event);
+  } catch (error) {
+    await failInternal(toHookKitError(error, "writeOutput"), event);
+  }
 }

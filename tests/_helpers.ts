@@ -5,6 +5,7 @@
 // biome-ignore-all lint/suspicious/noConsole: silenceConsoleWarn + captureConsoleWarn intentionally rebind console.warn so tests can suppress or assert the M1.5 same-path warning emitted by TmpdirStore; this is the test-side dual of the production-side console.warn in src/state/tmpdir-store.ts.
 
 import { createModule } from "../src/core/module.js";
+import { type SecurityOptions, STRICT_BUT_ASKS } from "../src/core/security.js";
 import type { HookEvent, HookModule, Rule } from "../src/core/types.js";
 import { bashEvent as sdkBashEvent } from "../src/testing/events.js";
 
@@ -15,6 +16,13 @@ import { bashEvent as sdkBashEvent } from "../src/testing/events.js";
 // so the wrapper preserves that shape while still de-duplicating onto the SDK.
 // biome-ignore lint/performance/noBarrelFile: `_helpers.ts` is the test-suite's shared helper hub (captureStderr, withEnv, moduleWith, modOf, parseCcStdout); re-exporting the SDK event factories here keeps one import site for migrated tests. It is never bundled into the shipped package, so the module-graph cost the rule guards against does not apply.
 export { editEvent, readEvent, writeEvent } from "../src/testing/events.js";
+
+/** Evaluate options that keep the pre-0.9 outcome of an internal failure (the
+ *  `error` annotation only, no terminal). For tests whose subject is the
+ *  annotation / observer record, not the `onInternalError` policy. */
+export const INTERNAL_ERROR_ALLOW: { readonly security: SecurityOptions } = {
+  security: { ...STRICT_BUT_ASKS, onInternalError: "allow" },
+};
 
 /** Build a synthetic PreToolUse Bash event for engine/rule tests. Thin wrapper
  *  over the testing-SDK `bashEvent` that keeps this suite's `sessionId: "s1"` /

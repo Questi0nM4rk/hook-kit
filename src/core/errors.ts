@@ -4,8 +4,10 @@
  * annotation in the EvaluationOutcome, and rendered to stderr by the wrapper.
  *
  * Per-site policy:
- *   - Engine boundary (rule eval, content read, state read, AST parse) →
- *     fail OPEN: append error annotation, preserve prior decision state.
+ *   - Engine boundary (rule eval, content read, state read, AST parse,
+ *     observer, state flush) → append the error annotation, then apply
+ *     `SecurityOptions.onInternalError` (default `deny`: fail CLOSED; `ask`
+ *     and `allow` are opt-in). See src/core/security.ts.
  *   - Security boundary (broker envelope, askpass IPC) → fail CLOSED:
  *     synthesize deny + emit error annotation. The deny is the safe default
  *     when a trusted channel produces an untrusted payload.
@@ -30,7 +32,10 @@ export type HookKitErrorCode =
   | "ProcessSpawnError"
   | "RuleEvaluationError"
   | "StateStoreError"
-  | "ObserverError";
+  | "ObserverError"
+  | "ConfigError"
+  | "HookInputError"
+  | "InternalError";
 
 /** @stable @since 1.0.0 */
 export abstract class HookKitError extends Error {
@@ -47,8 +52,8 @@ export abstract class HookKitError extends Error {
   }
 }
 
-/** Filesystem read failure (readFileSync, access checks). Fail-open at the
- *  rule level — the rule contributes no decision, error annotation surfaces.
+/** Filesystem read failure (readFileSync, access checks). Raised from a rule,
+ *  so the engine applies `onInternalError` (default deny).
  *  @stable @since 1.0.0 */
 export class FileReadError extends HookKitError {
   readonly code = "FileReadError";
@@ -166,10 +171,9 @@ export class StateStoreError extends HookKitError {
   }
 }
 
-/** A `DecisionObserver.onDecision` callback threw. Observer failures are
- *  fail-open at the observer boundary — the engine catches, surfaces this as
- *  an `error` annotation, and proceeds with the decision (and subsequent
- *  observers in the same array).
+/** A `DecisionObserver.onDecision` callback threw. The engine catches it,
+ *  surfaces it as an `error` annotation, keeps notifying the remaining
+ *  observers, and applies `onInternalError` (default deny) to the outcome.
  *  @stable @since 1.0.0 */
 export class ObserverError extends HookKitError {
   readonly code = "ObserverError";
@@ -180,6 +184,42 @@ export class ObserverError extends HookKitError {
       cause,
     );
   }
+}
+
+/** `HOOK_KIT_ON_INTERNAL_ERROR` (or another config source) holds a value that
+ *  is not `deny | ask | allow`. An invalid policy is itself an internal error
+ *  and always denies.
+ *  @experimental @since 0.9.0 */
+export class ConfigError extends HookKitError {
+  readonly code = "ConfigError";
+  constructor(name: string, value: string, expected: string) {
+    super(`invalid ${name}="${value}" (expected ${expected})`, { name, value });
+  }
+}
+
+/** The harness input could not be turned into a HookEvent (empty stdin, bad
+ *  JSON, a required field missing). Denies under the default policy.
+ *  @experimental @since 0.9.0 */
+export class HookInputError extends HookKitError {
+  readonly code = "HookInputError";
+  constructor(cause: unknown) {
+    super(`malformed hook input (${describeCause(cause)})`, {}, cause);
+  }
+}
+
+/** A non-HookKitError escaped an entry-point step (readInput, evaluate,
+ *  writeOutput, entrypoint load). `operation` names the step.
+ *  @experimental @since 0.9.0 */
+export class InternalError extends HookKitError {
+  readonly code = "InternalError";
+  constructor(operation: string, cause: unknown) {
+    super(`internal failure during ${operation} (${describeCause(cause)})`, { operation }, cause);
+  }
+}
+
+/** Pass a HookKitError through; wrap anything else as {@link InternalError}. */
+export function toHookKitError(cause: unknown, operation: string): HookKitError {
+  return cause instanceof HookKitError ? cause : new InternalError(operation, cause);
 }
 
 function describeCause(cause: unknown): string {

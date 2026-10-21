@@ -100,12 +100,18 @@ export function stageDir(opts: StageOpts): StagedDir {
  * Spawn `bin -c <command>`, capturing stdout/stderr/exit. `cwd` MUST be a
  * throwaway non-git sandbox (the binary executes what it does not block).
  */
-export async function runHk(bin: string, command: string, cwd: string): Promise<HkResult> {
+export async function runHk(
+  bin: string,
+  command: string,
+  cwd: string,
+  env?: Record<string, string>,
+): Promise<HkResult> {
   const proc = Bun.spawn([bin, "-c", command], {
     cwd,
     stdin: "ignore",
     stdout: "pipe",
     stderr: "pipe",
+    ...(env ? { env: { ...process.env, ...env } } : {}),
   });
   return capture(proc);
 }
@@ -140,7 +146,7 @@ export interface StagedBinary {
   /** Throwaway non-git dir that `run`/`runStdin` spawn the binary in. */
   readonly sandboxDir: string;
   /** `binPath -c <command>` (shell-wrapper mode). */
-  run(command: string): Promise<HkResult>;
+  run(command: string, env?: Record<string, string>): Promise<HkResult>;
   /** `binPath` with a tool-event JSON on stdin (cc-tools/custom adapter mode). */
   runStdin(stdinJson: string, env?: Record<string, string>): Promise<HkResult>;
   cleanup(): void;
@@ -169,7 +175,7 @@ export async function stageBinary(
     dir: staged.dir,
     binPath,
     sandboxDir: sandbox.dir,
-    run: (command) => runHk(binPath, command, sandbox.dir),
+    run: (command, env) => runHk(binPath, command, sandbox.dir, env),
     runStdin: (stdinJson, env) =>
       runBin(binPath, stdinJson, { cwd: sandbox.dir, ...(env ? { env } : {}) }),
     cleanup: () => {

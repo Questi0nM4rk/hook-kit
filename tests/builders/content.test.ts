@@ -7,7 +7,7 @@ import { deny, warning } from "../../src/core/decision.js";
 import type { Annotation, HookModule, Rule, Terminal } from "../../src/core/types.js";
 import { evaluate } from "../../src/engine/index.js";
 import { bashEvent } from "../../src/testing/events.js";
-import { writeEvent } from "../_helpers.js";
+import { INTERNAL_ERROR_ALLOW, writeEvent } from "../_helpers.js";
 
 let workDir: string;
 
@@ -34,7 +34,7 @@ async function runOnFile(
 ): Promise<Terminal | null> {
   const eventName = evt === "Post" ? "PostToolUse" : "PreToolUse";
   const event = writeEvent(filePath, undefined, { eventName });
-  const outcome = await evaluate(event, [moduleWith(rule, [eventName])]);
+  const outcome = await evaluate(event, [moduleWith(rule, [eventName])], INTERNAL_ERROR_ALLOW);
   return outcome.terminal;
 }
 

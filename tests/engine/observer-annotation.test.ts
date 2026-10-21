@@ -22,7 +22,7 @@ import { FileReadError, StateStoreError } from "../../src/core/errors.js";
 import type { Rule, StateStore } from "../../src/core/types.js";
 import { evaluate } from "../../src/engine/index.js";
 import { mockObserver } from "../../src/testing/mock-observer.js";
-import { bashEvent, moduleWith } from "../_helpers.js";
+import { bashEvent, INTERNAL_ERROR_ALLOW, moduleWith } from "../_helpers.js";
 
 const event = bashEvent("echo hi");
 
@@ -87,7 +87,7 @@ describe("observer — annotation decisions", () => {
       },
     };
     const mod = moduleWith([throwingRule], "m4");
-    await evaluate(event, [mod], { observers: [obs] });
+    await evaluate(event, [mod], { observers: [obs], ...INTERNAL_ERROR_ALLOW });
 
     expect(obs.records).toHaveLength(1);
     const r = obs.records[0];
@@ -116,7 +116,11 @@ describe("observer — annotation decisions", () => {
       },
     };
     const mod = moduleWith([], "m5");
-    const outcome = await evaluate(event, [mod], { observers: [obs], state: throwingState });
+    const outcome = await evaluate(event, [mod], {
+      observers: [obs],
+      state: throwingState,
+      ...INTERNAL_ERROR_ALLOW,
+    });
 
     // One error annotation on the outcome.
     expect(outcome.annotations.filter((a) => a.kind === "error")).toHaveLength(1);
@@ -147,7 +151,11 @@ describe("observer — annotation decisions", () => {
       },
     };
     const mod = moduleWith([], "m6");
-    await evaluate(event, [mod], { observers: [obs], state: throwingState });
+    await evaluate(event, [mod], {
+      observers: [obs],
+      state: throwingState,
+      ...INTERNAL_ERROR_ALLOW,
+    });
 
     expect(obs.records).toHaveLength(1);
     expect(obs.records[0]?.decision).toBe("error");

@@ -37,7 +37,7 @@ import { __resetOpenPathsForTests, TmpdirStore } from "../../src/state/tmpdir-st
 import { bashEvent } from "../../src/testing/events.js";
 import { mockObserver } from "../../src/testing/mock-observer.js";
 import { mockState } from "../../src/testing/mock-state.js";
-import { silenceConsoleWarn } from "../_helpers.js";
+import { INTERNAL_ERROR_ALLOW, silenceConsoleWarn } from "../_helpers.js";
 
 let workDir: string;
 
@@ -139,6 +139,7 @@ describe("M1.5 state e2e — triple-window (contract + observer + adapter)", () 
     const outcome = await evaluate(bashEvent("rm /tmp/x"), [mod], {
       state: store,
       observers: [obs],
+      ...INTERNAL_ERROR_ALLOW,
     });
 
     // M1.5 fail-open: rule still ran cleanly, but flush failed.
