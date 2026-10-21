@@ -9,7 +9,7 @@
 - **Annotation-rendering contract** asserted in `tests/build/warning-annotation.test.ts` — `[label] warning: <msg>` lines + `---` separator + exec output below, byte-for-byte.
 
 ```bash
-bun test                          # everything (about 19s on the machine in the README Numbers table)
+bun test                          # everything (time it with `time bun run test`, see Numbers in the README)
 bun test tests/escalation         # one directory
 bun test --grep "shortCircuit"    # by name
 ```

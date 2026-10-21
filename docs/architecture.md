@@ -75,7 +75,7 @@ The bundled `hook-kit broker --askpass` manages per-session ask channels at `~/.
 
 ```text
 sessions/abc-123/
-├── meta.json            # {parent_session_id?, started_at, pid}
+├── meta.json            # {sessionId, parentSessionId?, startedAt, pid}
 ├── pending/<id>.json    # the envelope
 ├── decided/<id>.json    # the decision (first-writer-wins via O_EXCL)
 ├── listeners/<pid>.lock # liveness markers — one per attached listener
@@ -187,8 +187,8 @@ The engine is intentionally minimal — its only job is to map `(event, modules)
 
 - **Failure modes:**
   - shell-AST WASM fails to load → fail-closed: deny (`onEngineUnavailable: "deny-all"`, default), stderr error line. `allow-all` restores the silent pass.
-  - tmpdir/cache write fails → state lost, hook returns `null` (silent).
-  - Rule throws → caught, treated as `null` (silent), logged.
+  - state flush fails → the run's state is not saved, the hook still returns its decision, and a `StateStoreError` error annotation goes to stderr.
+  - Rule throws → the rule is skipped, and its error (`RuleEvaluationError`, or the `HookKitError` it threw) goes to stderr as an error annotation.
   - Stdin empty/malformed (cc-tools adapter) → adapter exits 0 silent.
   - `ask` without `HOOK_KIT_ASKPASS` set → falls through to harness-ask. The harness UI is itself a responder, so this is not silent-allow.
   - `ask` with broken askpass infra (binary missing / non-zero exit / malformed output) → deny with `[hook-kit] askpass …`. Iron Law 4 exception.

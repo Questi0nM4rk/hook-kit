@@ -393,9 +393,9 @@ When the engine returns `ask`, the binary:
    The intent is to give a listener enough context — harness identity, project / cwd, branch + dirty state, transcript pointer, originating pid — to decide an ambiguous ask without round-tripping. `cwd`, `transcriptPath`, and `harness` come from the adapter; `pid`/`host`/`user` are autofilled. `git` is populated only when `HOOK_KIT_ENRICH_GIT=1` is set in the binary's environment (cheap shell-outs against `git -C cwd`); failures swallow to undefined per Iron Law 4.
 2. Spawns the binary at `$HOOK_KIT_ASKPASS` with the envelope as JSON on stdin.
 3. Waits for the askpass to exit (no internal timeout by default — the harness's hook timeout is the ceiling):
-   - Exit 0 + JSON `{decision: "allow", reason?}` on stdout → engine emits silent allow.
-   - Exit 0 + JSON `{decision: "deny", reason?}` on stdout → engine emits `deny`.
-   - Exit 0 + JSON `{decision: "harness-ask", reason?}` on stdout → adapter delegates to the harness's native human-UI prompt (see User-UI Tier).
+   - Exit 0 + JSON `{id, decision: "allow", reason?, by?, decidedAt}` on stdout → engine emits silent allow. `id` must equal the request id, and `decidedAt` is required.
+   - Exit 0 + JSON `{id, decision: "deny", reason?, by?, decidedAt}` on stdout → engine emits `deny`.
+   - Exit 0 + JSON `{id, decision: "harness-ask", reason?, by?, decidedAt}` on stdout → adapter delegates to the harness's native human-UI prompt (see User-UI Tier).
    - Exit non-zero or unparseable stdout → treated as deny with a reason.
 
 `expiresAt` is computed from a TTL (default 60s) and stays in the envelope as **metadata only**. Listeners and observability layers may use it (audit logs, "raised X minutes ago" hints, MCP elicitation conformance), but neither the broker nor `callAskpass` enforce it as a deadline by default. Custom askpass binaries that callers don't trust to terminate can opt in by passing `timeoutMs` to `callAskpass`.
@@ -412,14 +412,14 @@ The bundled `hook-kit broker` is the default askpass implementation. It manages 
 
 ```text
 sessions/$SESSION_ID/
-├── meta.json                   # {parent_session_id?, started_at, pid}
+├── meta.json                   # {sessionId, parentSessionId?, startedAt, pid}
 ├── pending/$REQUEST_ID.json    # the envelope
 ├── decided/$REQUEST_ID.json    # the decision (first-writer-wins)
 ├── listeners/$PID.lock         # liveness markers — one per attached listener
 └── audit.jsonl                 # append-only log of all events
 ```
 
-Discovery: `meta.json`'s `parent_session_id` lets a process enumerate its descendant sessions. Set automatically from `$HOOK_KIT_PARENT_SESSION_ID` (env var) or by walking process lineage. Each session gets its own ask channel — no global mixed queue.
+Discovery: `meta.json`'s `parentSessionId` links a session to its parent. It is written only when the caller passes `parentSessionId` to `ensureSession`; nothing reads `$HOOK_KIT_PARENT_SESSION_ID` or walks process lineage. Each session gets its own ask channel — no global mixed queue.
 
 When invoked as askpass (`hook-kit broker --askpass`), it:
 
@@ -438,7 +438,7 @@ The validator only fires for ask paths (the broker is the askpass for ask). Non-
 A listener that doesn't want to decide a question can punt it up the tree. `hook-kit decide --escalate-up` does one hop synchronously:
 
 1. Reads the source session's `pending/$REQUEST_ID.json`.
-2. Looks up `parent_session_id` from `meta.json`.
+2. Looks up `parentSessionId` from `meta.json`.
 3. **No parent →** writes a `harness-ask` decision into the source's `decided/$REQUEST_ID.json`. The cc-tools adapter sees harness-ask and emits CC's native ask UI. Chain terminates here.
 4. **Parent exists →** atomically writes the envelope (with a `forwarded_from: <source>` field added) to `parent/pending/$REQUEST_ID.json`, then polls `parent/decided/$REQUEST_ID.json`. When the parent's decision lands, copies it down to the source's `decided/$REQUEST_ID.json` so the original hook unblocks.
 

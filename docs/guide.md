@@ -5,10 +5,10 @@ Rule recipes, builders, output convention, observability and CLI reference. Move
 ## Highlights
 
 - **Five-decision blacklist semantics** — `null` (silent pass), `deny` (stderr + exit 2, annotations dropped), `ask` (needs review, annotations bundled), `warning` / `note` (non-blocking annotations rendered above `---` separator before exec output). No `allow` — silent = nothing was wrong.
-- **Shell-AST-aware command matching** — `cmd("rm")` matches `sudo -u root rm /etc/passwd` via `unwrapCall`, recurses into `bash -c "rm …"` via inline-shell extraction, expands compound shorts (`-rf` ≡ `-r -f`), aliases canonicalized (`-r` ≡ `-R` ≡ `--recursive`), quoted-flag bypass closed.
+- **Shell-AST-aware command matching** — `cmd("rm")` matches `sudo -u root rm /etc/passwd` via `unwrapCall`, recurses into `bash -c "rm …"` via inline-shell extraction, expands compound shorts (`-rf` ≡ `-r -f`), aliases canonicalized per command (`rm` and `cp`: `-r` ≡ `-R` ≡ `--recursive`), quoted-flag bypass closed.
 - **First-class `pipe()` and `redirect()` builders** — `BinaryCmd` and `Stmt` redirections need different traversal than `cmd()`. Canonical patterns (`curl … | bash`, `echo evil > /etc/passwd`) wouldn't otherwise be expressible without these.
 - **Tree-shaped escalation** — `ask` rules publish to a per-session filesystem spool. A listener attached anywhere up the parent tree can `allow` / `deny` / `escalate-up`. Exhausting the chain terminates at the harness's native ask UI. Bundled `hook-kit watch` TUI, programmable via `hook-kit subscribe --json`.
-- **State across invocations** — `stateful(id, fn)` rules persist via `TmpdirStore` (default) or any custom `StateStore` implementation. Useful for rate-limiting, sequence detection, session-level invariants.
+- **State across invocations** — `stateful(id, fn)` rules persist only when you pass a `state` store (`TmpdirStore` or any custom `StateStore` implementation). Without one, state is a no-op. Useful for rate-limiting, sequence detection, session-level invariants.
 - **Adapter bins are small** — anyone can author `hk-cursor-tools`, `hk-opencode-tools`, etc. Same engine, same rule definitions, just a different `stdin → HookEvent → stdout` glue.
 - **Fail-open on infra errors, ask on uncertainty** (Iron Law 4) — hook framework bugs (a rule throws, state I/O fails) must not block users. A command the parser cannot certify (unparsable, dynamic value, opaque inline-shell body, depth exceeded) escalates to `ask` by default (`SecurityOptions`, EXPERIMENTAL), and a dead shell parser denies. Security-critical rules belong in the harness's own deny list. The single exception: `ask` with broken askpass infra denies (so misconfigured plugins surface immediately).
 
@@ -70,7 +70,7 @@ export default [
 ];
 ```
 
-At build time, the plugin author opts into a broker tree (`HOOK_KIT_ASKPASS=$(which hook-kit) broker --askpass`) or accepts the default fallthrough to the harness's native ask UI.
+The plugin author opts into a broker tree by setting `HOOK_KIT_ASKPASS` in the environment that runs the hook, to the path of an executable that reads the ask request on stdin. The variable is read each time the hook runs. When it is unset, the ask falls through to the harness's native ask UI.
 
 ### Protect a path from shell redirects
 
@@ -111,7 +111,7 @@ export default [
 ];
 ```
 
-State persists via the `TmpdirStore` by default — one per session, garbage-collected on session end.
+State persists only when a store is passed, for example `state: new TmpdirStore({ namespace, sessionId })` to `evaluate()` or `runShell()`. `TmpdirStore` writes `<tmpdir>/hook-kit-<namespace>-<sessionId>.json`. hook-kit does not delete that file when the session ends.
 
 ### Library mode — `evaluate()` without the compiled binary
 
@@ -219,9 +219,9 @@ cmd("gh", "api", "graphql")
 ```
 
 - **Variadic subcommands** match by position: `cmd("gh", "pr", "comment")` checks `args[0] === "pr" && args[1] === "comment"`.
-- **Default basename match (0.6+)**: `cmd("git")` fires on `/usr/bin/git`, `./bin/git`, `sudo /usr/bin/git`, `/usr/bin/bash -c "..."`, etc. — uses shell-ast 0.6's polymorphic `resolvedCmd`. Opt-out via `.strictPath()` if you need exact-path matching: `cmd("/usr/bin/git").strictPath().deny("vendored git only")`.
-- **`.flagValueMatches(flag, /regex/)` and `.flagValueEquals(flag, value)` (0.6+)**: inspect the VALUE of a flag, not just presence. Works on both `=` and space forms; auto-dispatches to inner call for sudo/wrapped variants. Examples: `cmd("gcc").flagValueMatches("-o", /^\/(etc|sys|dev)/).deny("system path")`, `cmd("docker", "run").flagValueEquals("--user", "root").ask("root container")`. Multiple flagValue* calls stack with AND; repeated flag occurrences use ANY-match. Dynamic values (`-o $VAR`) skip silently — compose `.custom()` for block-on-uncertainty.
-- **`.withFlag("...")`** is alias-aware: `-r`, `-R`, and `--recursive` are interchangeable. Compound shorts like `-D` expand to `--delete + --force`.
+- **Default basename match (0.6+)**: `cmd("git")` fires on `/usr/bin/git`, `./bin/git`, `sudo /usr/bin/git`, `/usr/bin/bash -c "..."`, etc. — uses shell-ast 0.6's polymorphic `resolvedCmd`. Opt-out via `.matchExact()` for exact-path matching: `cmd("git").matchExact().deny("vendored git only")` fires on bare `git` only. A name that contains `/` is already exact: `cmd("/usr/bin/git")` fires only on that path.
+- **`.flagValueMatches(flag, /regex/)` and `.flagValueEquals(flag, value)` (0.6+)**: inspect the VALUE of a flag, not just presence. Works on both `=` and space forms; auto-dispatches to inner call for sudo/wrapped variants. Examples: `cmd("gcc").flagValueMatches("-o", /^\/(etc|sys|dev)/).deny("system path")`, `cmd("docker", "run").flagValueEquals("--user", "root").ask("root container")`. Multiple flagValue* calls stack with AND; repeated flag occurrences use ANY-match. Dynamic values (`-o $VAR`) escalate to `ask` by default (`SecurityOptions.uncertaintyDecision`). Pass `{ onDynamic: "skip" }` as the third argument to skip them instead, or add `.flagValueDynamic("-o")` as its own rule to decide on them.
+- **`.withFlag("...")`** is alias-aware per command: for `rm` and `cp`, `-r`, `-R`, and `--recursive` are interchangeable; for `chmod`, `chown`, and `chgrp` only `-R` and `--recursive` are; for `git`, `mv`, and `ln` only `-f` and `--force` are. Other commands match flags literally. For `git`, `-D` expands to `--delete --force`.
 - **`.argMatches(/regex/)`** searches all resolved args (including flag values like `event=COMMENT` from `--field event=COMMENT`). Quoted strings (`"…"`/`'…'`) become `<dynamic>` in shell-ast and never match.
 - **`.withDdash()`** requires the POSIX `--` end-of-options separator. Lets `git checkout -- file` (destructive) be matched without false-flagging `git checkout main`.
 - **`unwrapCall`** strips `sudo`/`doas`/`run0`/`su` automatically: `cmd("rm")` matches `sudo -u root rm /etc/passwd`.
@@ -241,7 +241,7 @@ runShell([myModules], {
 });
 ```
 
-shell-ast's built-in table covers `git`/`docker`/`kubectl`/`make`/`tar`/`xargs`. Anything else needs registration via this option.
+shell-ast's built-in table covers `git`/`docker`/`kubectl`/`make`/`tar`/`xargs`/`aws`/`gcloud`/`terraform`/`npm`/`cargo`/`gh`. Anything else needs registration via this option.
 
 ### `pipe(from, into)` — pipe pattern detection
 

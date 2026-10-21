@@ -72,7 +72,7 @@ flowchart LR
   C --> D[rule engine]
   D -->|no match| E[exec command]
   D -->|deny| F[stderr + exit 2]
-  D -->|ask| G[exit 1, or escalate to a listener]
+  D -->|ask| G[exit 1, needs review]
 ```
 
 The binary parses the command with [shell-ast](https://github.com/Questi0nM4rk/shell-ast) and runs your rules on the result.
@@ -83,7 +83,7 @@ Everything here is deterministic. No part of hook-kit calls a model.
 Two failure modes are different on purpose.
 If a rule throws or the state store cannot write, the command runs and an `error` line goes to stderr (fail-open).
 If hook-kit cannot tell what a command does, it does not guess: an unparsable command, a dynamic value a rule targets (`$VAR`, `$(...)`), an opaque `bash -c "$X"` body or nesting past the depth limit becomes `ask`, and a shell parser that fails to load denies everything (fail-closed). `SecurityOptions` tunes this; `allow` restores the old silent pass.
-`ask` with a broken askpass or no listener also denies. Rules that must never be bypassed belong in the harness's own deny list.
+The shell `hk` binary never escalates: an `ask` prints `needs review` and exits 1, and the harness decides. Only the Claude Code adapter escalates to a listener. Rules that must never be bypassed belong in the harness's own deny list.
 The known gaps are listed under Status.
 
 Decision log (experimental): set `HOOK_KIT_DECISION_LOG=/path/decisions.jsonl` and `hk` appends one JSON line per decision plus one `kind:"evaluation"` line per call with the final `allow`, `ask` or `deny`, so a dashboard can count allows.

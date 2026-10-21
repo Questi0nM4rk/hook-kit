@@ -6,7 +6,7 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Version
 
 ## [Unreleased]
 
-> Staged for the 1.0.0 release. This collects the consumer-facing surface that
+> Staged for the 0.9.0 release. This collects the consumer-facing surface that
 > landed across the 1.0 milestones: an unknown-is-not-safe command-gating
 > guardrail, a programmatic observability hook, three extension-contract docs, an
 > adapter-authoring scaffold, and escalation/state contract hardening. Internal
@@ -20,6 +20,9 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Version
   shell-AST engine that fails to load now denies (`deny-all`). Callers that
   relied on the old behaviour set `SecurityOptions` to `allow` / `allow-all`.
   README and docs previously described this as fail-open; they now match the code.
+- **Envelope version mismatch throws `ProtocolVersionError`.** Code that catches
+  `EnvelopeValidationError` for a protocol-version mismatch must also catch
+  `ProtocolVersionError`; the generic `EnvelopeValidationError` no longer covers it.
 
 ### Added
 
@@ -36,14 +39,14 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Version
   to `ask` rather than silently passing. Configurable via `SecurityOptions` — the
   `STRICT_BUT_ASKS` (default) and `STRICT_DENY` profiles, an
   `EngineUnavailablePolicy` for when shell-AST can't load, and an `onDepthExceeded`
-  hook for the wrapper-recursion limit. New STABLE exports: `SecurityOptions`,
+  hook for the wrapper-recursion limit. New EXPERIMENTAL exports: `SecurityOptions`,
   `STRICT_BUT_ASKS`, `STRICT_DENY`, `EngineUnavailablePolicy`, `EscalationDecision`,
   `escalate`, `isUncertaintyDecision`.
 - **`protectPath()` builder.** Gate shell-side access to sensitive file paths from
-  a command rule, with read/write modes via `ProtectMode`. New STABLE exports:
+  a command rule, with read/write modes via `ProtectMode`. New EXPERIMENTAL exports:
   `protectPath`, `ProtectMode`.
 - **`allowOnly(...)` builder.** Whitelist-inverter — deny every command except an
-  explicit allowlist (the dual of per-command `deny`). New STABLE export:
+  explicit allowlist (the dual of per-command `deny`). New EXPERIMENTAL export:
   `allowOnly`.
 - **`reasonKind` on decision records + verbose trace.** Every decision now carries
   a machine-readable `reasonKind` (why a terminal/escalation fired), and the engine
@@ -83,9 +86,6 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Version
   envelope schema, the broker's filesystem-spool protocol and per-session layout,
   the escalation lifecycle, the listener-authoring guide, the parent-session tree
   semantics, and the `HOOK_KIT_ASKPASS` env-var contract.
-- **`ProtocolVersionError`.** Envelope protocol-version mismatch now surfaces as
-  its own typed error (the 10th `HookKitError` subclass) rather than the generic
-  `EnvelopeValidationError`, so observability can route version skew separately.
 - **`examples/escalation-listener-stdout/` — worked listener example.** A
   ~60-line stdout-prompt listener that polls a session spool and reads an
   `allow` / `deny` decision from stdin. Fork it for Slack / IDE / webhook
