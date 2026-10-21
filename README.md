@@ -110,7 +110,7 @@ Commits include agent-authored work under my identity; design, orchestration and
 ## Status
 
 - **Works:** shell-wrapper `hk` binary; `cmd`, `pipe` and `redirect` rules;
-  `deny`, `ask`, `warning` and `note` decisions; state across invocations; escalation spool with a TUI listener; a testing SDK; a Claude Code adapter for `Edit`, `Write` and `Read` events.
+  `deny`, `ask`, `warning` and `note` decisions; state across invocations; escalation spool with a TUI listener; a testing SDK; a Claude Code adapter that passes `Edit`, `Write` and `Read` events to `path()` rules.
 - **Experimental:** the escalation tree (`ask` forwarded up a chain of listeners). Only the Claude Code and raw adapters ship;
   [docs/ADAPTERS.md](docs/ADAPTERS.md) explains how to write one for another harness.
 - **Known gaps:**

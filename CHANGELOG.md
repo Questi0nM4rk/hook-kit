@@ -105,6 +105,13 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Version
 
 ### Changed
 
+- **Docs match the code on failure policy and scope.** README, guide, architecture
+  and SPEC now say fail-open covers infrastructure errors only and uncertainty
+  asks (see Breaking). Items that were promised but never built (`SqliteStateStore`;
+  `env`/`subshell`/`regex`/`frequency` builders; `coverageReport`, conflict
+  detection, snapshot harness) moved to SPEC "Considered Future Additions" and are
+  no longer promised for 1.0. `STABILITY.md` and `v1.0-exports.md` agree that the
+  security knobs and the decision log are EXPERIMENTAL.
 - **`TmpdirStore` warns on same-path reuse.** Opening a second `TmpdirStore` on a
   path another instance already opened in the same process emits a one-time
   warning pointing at `docs/STATE.md`. `TmpdirStore` is single-process by design;
