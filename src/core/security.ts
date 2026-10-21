@@ -30,12 +30,16 @@ export function isUncertaintyDecision(decision: Decision): boolean {
 }
 
 /** What to emit when a value can't be statically certified. `allow` keeps the
- *  legacy fail-open behavior (silent, command runs). */
+ *  legacy fail-open behavior (silent, command runs).
+ *
+ * @experimental @since 0.9.0 */
 export type EscalationDecision = "ask" | "deny" | "allow";
 
 /** Behavior when the shell-AST engine itself is unavailable (WASM load /
  *  runtime failure) — a coverage-loss signal, not a single unresolved value.
- *  `deny-all` fails closed; `allow-all` preserves the pre-0.9 silent path. */
+ *  `deny-all` fails closed; `allow-all` preserves the pre-0.9 silent path.
+ *
+ * @experimental @since 0.9.0 */
 export type EngineUnavailablePolicy = "deny-all" | "allow-all";
 
 /**

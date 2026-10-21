@@ -7,6 +7,7 @@ import { hostname } from "node:os";
 import { z } from "zod";
 import { ProtocolVersionError } from "../core/errors.js";
 
+/** @stable @since 1.0.0 */
 const PROTOCOL_VERSION = 2 as const;
 
 const HarnessSchema = z.object({
@@ -60,8 +61,10 @@ const AskResponseSchema = z.object({
   decidedAt: z.string(),
 });
 
+/** @stable @since 1.0.0 */
 export type AskRequest = z.infer<typeof AskRequestSchema>;
 export type AskDecisionKind = "allow" | "deny" | "harness-ask";
+/** @stable @since 1.0.0 */
 export type AskResponse = z.infer<typeof AskResponseSchema>;
 export type Harness = z.infer<typeof HarnessSchema>;
 export type GitInfo = z.infer<typeof GitInfoSchema>;
@@ -103,6 +106,7 @@ function detectUser(): string {
   return process.env.USER ?? process.env.USERNAME ?? process.env.LOGNAME ?? "unknown";
 }
 
+/** @stable @since 1.0.0 */
 export function createAskRequest(opts: CreateAskOptions): AskRequest {
   const ttl = opts.ttlMs ?? DEFAULT_TTL_MS;
   const created = new Date();
@@ -133,6 +137,7 @@ export function createAskRequest(opts: CreateAskOptions): AskRequest {
   };
 }
 
+/** @stable @since 1.0.0 */
 export function parseAskRequest(raw: string): AskRequest {
   const json: unknown = JSON.parse(raw);
   // Pre-validate the `version` field so a version-mismatch surfaces as
@@ -149,6 +154,7 @@ export function parseAskRequest(raw: string): AskRequest {
   return AskRequestSchema.parse(json);
 }
 
+/** @stable @since 1.0.0 */
 export function parseAskResponse(raw: string): AskResponse {
   const json: unknown = JSON.parse(raw);
   return AskResponseSchema.parse(json);
@@ -161,6 +167,7 @@ export interface CreateResponseOptions {
   readonly by?: string;
 }
 
+/** @stable @since 1.0.0 */
 export function createAskResponse(opts: CreateResponseOptions): AskResponse {
   return {
     id: opts.id,

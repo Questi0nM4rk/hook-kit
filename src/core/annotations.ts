@@ -15,9 +15,12 @@
 
 import type { Annotation } from "./types.js";
 
+/** @stable @since 1.0.0 */
 export type ErrorAnnotation = Extract<Annotation, { kind: "error" }>;
+/** @stable @since 1.0.0 */
 export type NonErrorAnnotation = Exclude<Annotation, { kind: "error" }>;
 
+/** @stable @since 1.0.0 */
 export function partitionAnnotations(anns: readonly Annotation[]): {
   others: NonErrorAnnotation[];
   errors: ErrorAnnotation[];

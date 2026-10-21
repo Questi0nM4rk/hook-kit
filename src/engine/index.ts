@@ -232,7 +232,9 @@ function keepOnlyErrors(anns: readonly Annotation[]): Annotation[] {
 /** sha256-hex digest of `JSON.stringify(toolInput)`. 64 hex chars. Used to
  *  populate `DecisionEventRecord.event.toolInputHash`. Engine policy: the raw
  *  `toolInput` is NOT logged by default; observers correlate with the harness
- *  call via this hash + timestamp + sessionId. */
+ *  call via this hash + timestamp + sessionId.
+ *
+ * @internal exported only for `decision-log.ts`; no stability promise. */
 export function hashToolInput(toolInput: Readonly<Record<string, unknown>>): string {
   return createHash("sha256").update(JSON.stringify(toolInput)).digest("hex");
 }

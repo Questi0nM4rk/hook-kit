@@ -27,7 +27,9 @@ import {
 import { escalateUncertain } from "../core/security.js";
 import type { Decision, EvalContext, HookEvent, Rule } from "../core/types.js";
 
-/** Which file-access direction a `protectPath` rule guards. */
+/** Which file-access direction a `protectPath` rule guards.
+ *
+ * @experimental @since 0.9.0 */
 export type ProtectMode = "read" | "write" | "both";
 
 type FileRole = "read" | "write";
