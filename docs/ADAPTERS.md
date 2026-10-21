@@ -90,7 +90,7 @@ Serialize an `EvaluationOutcome` to whatever output channel the harness expects.
 **Input contract.** Two values:
 
 - `outcome: EvaluationOutcome` — `{ terminal: Terminal | null, annotations: readonly Annotation[] }`. `terminal` is either a `deny` / `ask` decision or `null` (no terminal opinion). `annotations` is an in-order list of `warning` / `note` / `error` annotations the engine accumulated; the merge policy has already been applied.
-- `event: HookEvent` — the same event `readInput` returned. The engine threads it through so the adapter can route on `eventName` / `toolName` (the CC adapter uses `eventName` to choose between `permissionDecision: "block"` JSON and the stderr-exit-2 fallback for non-PreToolUse events).
+- `event: HookEvent` — the same event `readInput` returned. The engine threads it through so the adapter can route on `eventName` / `toolName` (the CC adapter uses `eventName` to choose between `permissionDecision: "deny"` JSON and the stderr-exit-2 fallback for non-PreToolUse events).
 
 **Output contract.** Translate the outcome to the harness's wire format and emit it. For the shell-wrapper default, the wire format is the stdout/stderr/exit-code table in § Output convention below. For the CC adapter, the wire format is CC's `hookSpecificOutput` JSON. For your adapter, document what you emit and stick to it.
 

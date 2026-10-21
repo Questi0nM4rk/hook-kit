@@ -147,6 +147,10 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Version
 
 ### Fixed
 
+- The Claude Code adapter answered a PreToolUse deny with `permissionDecision: "block"`, a value Claude Code does not
+  know, so Claude Code ran the command. It now sends `"deny"`. Checked against a real `claude -p` run: `"block"` let
+  the command run, `"deny"` stopped it.
+
 - **`mockAskpass()` is now injection-safe.** The test-SDK helper (`./testing`
   subpath) previously interpolated `reason` / `by` / `decidedAt` raw into a JSON
   body emitted from an *unquoted* heredoc, so a `"` could break the JSON or forge

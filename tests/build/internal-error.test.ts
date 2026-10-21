@@ -172,7 +172,7 @@ describe("compiled cc-tools binary — internal errors", () => {
   test("rule throws: the call is denied by default, allowed under allow", async () => {
     const denied = await cc.runStdin(ccInput("echo boom"));
     const out = parseCcStdout(denied.stdout).hookSpecificOutput;
-    expect(out.permissionDecision).toBe("block");
+    expect(out.permissionDecision).toBe("deny");
     expect(out.permissionDecisionReason).toContain("RuleEvaluationError");
 
     const allowed = await cc.runStdin(ccInput("echo boom"), { [POLICY_ENV]: "allow" });

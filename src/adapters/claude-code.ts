@@ -66,7 +66,7 @@ function withLabel(message: string, label?: string): string {
 /**
  * Sync mapping from outcome → CcOutput for the non-ask paths.
  *
- * - terminal=deny     → CC permissionDecision: "block" (Pre) or stderr+exit2
+ * - terminal=deny     → CC permissionDecision: "deny" (Pre) or stderr+exit2
  * - terminal=null +   → CC additionalContext carrying the joined annotation
  *   warning/note         block (no permission change, harness lets it run)
  * - terminal=ask → caller must use `resolveCcOutput` (async, routes via
@@ -237,7 +237,7 @@ function denyOutput(reason: string, eventName: string): CcOutput {
       stdout: JSON.stringify({
         hookSpecificOutput: {
           hookEventName: "PreToolUse",
-          permissionDecision: "block",
+          permissionDecision: "deny",
           permissionDecisionReason: reason,
         },
       }),

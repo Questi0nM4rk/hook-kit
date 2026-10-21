@@ -67,7 +67,7 @@ describe("hook-kit build — end to end", () => {
         const r = await staged.runStdin(ccEvent("rm -rf /tmp/x"));
         expect(r.exit).toBe(0);
         const parsed = parseCcStdout(r.stdout);
-        expect(parsed.hookSpecificOutput.permissionDecision).toBe("block");
+        expect(parsed.hookSpecificOutput.permissionDecision).toBe("deny");
         expect(parsed.hookSpecificOutput.permissionDecisionReason).toContain("[fixture]");
       } finally {
         staged.cleanup();
@@ -133,7 +133,7 @@ describe("hook-kit build — end to end", () => {
         const r = await staged.runStdin(ccEvent("rm -rf /tmp/x"));
         expect(r.exit).toBe(0);
         const parsed = parseCcStdout(r.stdout);
-        expect(parsed.hookSpecificOutput.permissionDecision).toBe("block");
+        expect(parsed.hookSpecificOutput.permissionDecision).toBe("deny");
         expect(parsed.hookSpecificOutput.permissionDecisionReason).toContain("[tla-fixture]");
       } finally {
         staged.cleanup();

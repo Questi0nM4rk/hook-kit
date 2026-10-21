@@ -89,7 +89,7 @@ describe("decideCcOutput — deny", () => {
     expect(parsed).toEqual({
       hookSpecificOutput: {
         hookEventName: "PreToolUse",
-        permissionDecision: "block",
+        permissionDecision: "deny",
         permissionDecisionReason: "no force pushes",
       },
     });
@@ -148,7 +148,7 @@ describe("decideCcOutput — deny", () => {
       event("PreToolUse"),
     );
     const parsed = parseCcStdout(out.stdout);
-    expect(parsed.hookSpecificOutput.permissionDecision).toBe("block");
+    expect(parsed.hookSpecificOutput.permissionDecision).toBe("deny");
     // The annotation must not appear in deny output — command never runs, so
     // surfacing warnings about a command that won't execute is noise.
     expect(out.stdout).not.toContain("dropped");
@@ -207,7 +207,7 @@ describe("decideCcOutput — escalate sync path (use resolveCcOutput in producti
     );
     expect(out.exitCode).toBe(0);
     const parsed = parseCcStdout(out.stdout);
-    expect(parsed.hookSpecificOutput.permissionDecision).toBe("block");
+    expect(parsed.hookSpecificOutput.permissionDecision).toBe("deny");
     expect(parsed.hookSpecificOutput.permissionDecisionReason).toContain("sync path");
     expect(parsed.hookSpecificOutput.permissionDecisionReason).toContain("needs human");
   });
@@ -247,7 +247,7 @@ describe("resolveCcOutput — escalate via askpass", () => {
     );
     expect(out.exitCode).toBe(0);
     const parsed = parseCcStdout(out.stdout);
-    expect(parsed.hookSpecificOutput.permissionDecision).toBe("block");
+    expect(parsed.hookSpecificOutput.permissionDecision).toBe("deny");
     expect(parsed.hookSpecificOutput.permissionDecisionReason).toContain("policy violation");
   });
 
@@ -327,7 +327,7 @@ describe("resolveCcOutput — escalate via askpass", () => {
       event("PreToolUse"),
     );
     const parsed = parseCcStdout(deny.stdout);
-    expect(parsed.hookSpecificOutput.permissionDecision).toBe("block");
+    expect(parsed.hookSpecificOutput.permissionDecision).toBe("deny");
   });
 });
 

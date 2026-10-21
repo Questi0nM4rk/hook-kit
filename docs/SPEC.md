@@ -334,7 +334,7 @@ The adapter reads CC's hook JSON from stdin and writes CC's hook JSON to stdout.
 |---------|-----------|-----------------------------------|
 | no terminal, no annotations | exit 0, silent | exit 0, silent |
 | no terminal, annotations only | `{hookSpecificOutput:{additionalContext}}` — annotations joined newline-separated, each prefixed `[label] warning\|note: <msg>` | same |
-| `deny` (annotations dropped) | `{hookSpecificOutput:{permissionDecision:"block",permissionDecisionReason}}` | stderr + exit 2 |
+| `deny` (annotations dropped) | `{hookSpecificOutput:{permissionDecision:"deny",permissionDecisionReason}}` | stderr + exit 2 |
 | `ask` (annotations bundled) | Resolved via askpass → allow (annotations surfaced as `additionalContext`) / deny / harness-ask (annotations bundled into `permissionDecisionReason`) | Resolved via askpass → silent / deny / `additionalContext` |
 
 Anyone can author additional adapter bins (`hk-cursor-tools`, `hk-opencode-tools`, …) by importing the engine + writing stdin/stdout glue. The shell wrapper remains the primary gate; adapters extend coverage to harness-specific channels.

@@ -125,7 +125,7 @@ describe("M1.4 escalation e2e — triple-window (protocol + observer + adapter)"
       expect(obs.records[0]?.decision).toBe("ask");
 
       // M1.2+M1.4: adapter resolves through askpass → deny → CC deny.
-      // CC renders deny as permissionDecision:"block" (its wire-format
+      // CC renders deny as permissionDecision:"deny" (its wire-format
       // vocabulary; see src/adapters/claude-code.ts).
       const cc = await resolveCcOutput(outcome, event);
       expect(cc.exitCode).toBe(0);
@@ -152,11 +152,11 @@ describe("M1.4 escalation e2e — triple-window (protocol + observer + adapter)"
     expect(obs.records[0]?.decision).toBe("ask");
 
     // M1.2: adapter resolves through callAskpass which fails to spawn
-    // → fail-CLOSED with a synthesized deny (CC renders as "block").
+    // → fail-CLOSED with a synthesized deny (CC renders as permissionDecision "deny").
     const cc = await resolveCcOutput(outcome, event);
     expect(cc.exitCode).toBe(0);
     expect(cc.stdout).toMatch(/permissionDecision/);
-    expect(cc.stdout).toMatch(/block/);
+    expect(cc.stdout).toMatch(/"permissionDecision":"deny"/);
     // The deny reason carries the escalation-infrastructure-unavailable signal.
     expect(cc.stdout).toMatch(/escalation infrastructure unavailable|cannot spawn askpass/);
   });
