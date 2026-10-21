@@ -12,6 +12,15 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Version
 > adapter-authoring scaffold, and escalation/state contract hardening. Internal
 > tooling and refactors are omitted; see the git history for per-commit detail.
 
+### Breaking
+
+- **Silent allow becomes `ask` on uncertainty.** An unparsable command, a dynamic
+  value a rule targets (`$VAR`, `$(...)`), an opaque `bash -c "$X"` body and
+  nesting past the depth limit now return `ask` instead of passing silently; a
+  shell-AST engine that fails to load now denies (`deny-all`). Callers that
+  relied on the old behaviour set `SecurityOptions` to `allow` / `allow-all`.
+  README and docs previously described this as fail-open; they now match the code.
+
 ### Added
 
 - **JSONL decision log (EXPERIMENTAL).** `HOOK_KIT_DECISION_LOG=<path>` makes `hk`

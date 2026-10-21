@@ -23,7 +23,7 @@ hook-kit ships one primitive: a shell wrapper that parses commands with shell-AS
 1. **Rules are data, not scripts.** Declarative builders (`cmd`, `path`, `content`, `pipe`, `redirect`, `custom`, `stateful`), never raw shell. Testable without process spawning, composable across modules, inspectable for reporting.
 2. **Parse once, evaluate many.** shell-AST WASM init is expensive (~200ms first call). The AST is parsed once per invocation and reused across all command/pipe/redirect rules.
 3. **Recurse into inline shells.** `bash -c "…"` / `sh -c "…"` / `eval "…"` / `exec "…"` are re-evaluated against the same modules. Without this, every rule has a 1-line bypass.
-4. **Fail open on infrastructure errors.** State-store disk full, JSON parse error, rule throws — caught, treated as silent. Hook-kit never blocks a user because of its own bugs. Exception: `ask` with no responder and no harness UI to fall back to denies with a reason.
+4. **Fail open on infrastructure errors.** State-store disk full, JSON parse error, rule throws — caught, treated as silent. Hook-kit never blocks a user because of its own bugs. Exception: `ask` with no responder and no harness UI to fall back to denies with a reason. Uncertainty is not an infrastructure error: a command the parser cannot certify (unparsable, dynamic value, opaque inline-shell body, depth exceeded) escalates to `ask` by default, and a dead shell parser denies; see `SecurityOptions` (EXPERIMENTAL).
 5. **Blacklist semantics.** There is no `allow` decision. A hook either blocks (deny) / asks / annotates (warning, note) — or stays silent. Silent = nothing was wrong.
 6. **Output convention is the wire format.** stdout for needs-review (ask) and annotations (warning, note), stderr for errors (deny), exit code carries success/failure. No caller needs a JSON parser to consume an outcome.
 7. **Each plugin compiles its own binary.** Plugin isolation. One plugin can iterate without affecting the others. ~77 MB per binary; sub-50 ms cold start.
@@ -722,7 +722,7 @@ A failed write never changes the decision and never vanishes: a decision-line fa
 
 - **Observability:** `HOOK_KIT_VERBOSE=1` on the binary's environment emits a single stderr trace line per evaluation: event, tool, session, module count, decision kind, label, reason, time. Each decision can carry a `label` for source attribution. Broker state and ask channels are inspectable on disk: `cat ~/.cache/hook-kit/sessions/$SESSION_ID/audit.jsonl`. Git enrichment of AskRequest envelopes opts in via `HOOK_KIT_ENRICH_GIT=1`. Structured per-decision streams are available via `DecisionObserver`, or as a JSONL file via `HOOK_KIT_DECISION_LOG=<path>` — see § Observability for the contract.
 - **Failure modes:**
-  - shell-AST WASM fails to load → all command/pipe/redirect rules return `null` (silent), stderr warning.
+  - shell-AST WASM fails to load → fail-closed: deny (`onEngineUnavailable: "deny-all"`, default), stderr error line. `allow-all` restores the silent pass.
   - tmpdir/cache write fails → state lost, hook returns `null` (silent).
   - Rule throws → caught, treated as `null` (silent), logged.
   - Stdin empty/malformed (cc-tools adapter) → adapter exits 0 (silent).

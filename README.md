@@ -39,7 +39,7 @@ hello
 Hooks are usually written for one harness, such as the `hooks.json` of Claude Code, so the same gating logic is copied to every place that runs commands.
 Agents also reach shell commands through paths a harness hook does not see, such as `sudo`, `bash -c "..."` and `curl | bash`.
 hook-kit gates at the one channel every caller shares, the shell command string, and parses it with a real shell parser instead of regexes.
-It refuses to be a sandbox or a security boundary, and it fails open when its own code breaks.
+It refuses to be a sandbox or a security boundary, it fails open when its own code breaks, and it asks when it cannot tell what a command does.
 It would have no reason to exist if harnesses gave every caller one shared, parsed command gate.
 
 ## Quickstart
@@ -80,9 +80,10 @@ A rule can deny, ask, warn, note or stay silent. Decisions go out as stdout, std
 
 Everything here is deterministic. No part of hook-kit calls a model.
 
-Fail-open is a design choice.
-If a rule throws, the parser fails to load or the state store cannot write, the command runs and an `error` line goes to stderr.
-The exception is `ask` with a broken askpass or no listener, which denies. Rules that must never be bypassed belong in the harness's own deny list.
+Two failure modes are different on purpose.
+If a rule throws or the state store cannot write, the command runs and an `error` line goes to stderr (fail-open).
+If hook-kit cannot tell what a command does, it does not guess: an unparsable command, a dynamic value a rule targets (`$VAR`, `$(...)`), an opaque `bash -c "$X"` body or nesting past the depth limit becomes `ask`, and a shell parser that fails to load denies everything (fail-closed). `SecurityOptions` tunes this; `allow` restores the old silent pass.
+`ask` with a broken askpass or no listener also denies. Rules that must never be bypassed belong in the harness's own deny list.
 The known gaps are listed under Status.
 
 Decision log (experimental): set `HOOK_KIT_DECISION_LOG=/path/decisions.jsonl` and `hk` appends one JSON line per decision plus one `kind:"evaluation"` line per call with the final `allow`, `ask` or `deny`, so a dashboard can count allows.
@@ -113,7 +114,7 @@ Commits include agent-authored work under my identity; design, orchestration and
 - **Experimental:** the escalation tree (`ask` forwarded up a chain of listeners). Only the Claude Code and raw adapters ship;
   [docs/ADAPTERS.md](docs/ADAPTERS.md) explains how to write one for another harness.
 - **Known gaps:**
-  - Fail-open means a hook bug lets a command run.
+  - A bug in a rule or the state store lets a command run (fail-open); uncertainty about a command asks instead.
   - Only bash, POSIX and mksh parse; fish, nushell and PowerShell do not.
   - Each `hk` call costs the binary start time (see Numbers).
   - The binary is large because it embeds the Bun runtime.

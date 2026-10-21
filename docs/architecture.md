@@ -9,7 +9,7 @@ The eight invariants the framework enforces. The full version lives in [`docs/SP
 1. **Rules are data, not scripts.**
 2. **Parse once, evaluate many** — one shell-AST per invocation, shared across all command/pipe/redirect rules.
 3. **Recurse into inline shells** — `bash -c "…"`, `eval`, `exec` re-evaluate against the same modules. Default-on; depth-limited to 5.
-4. **Fail open on infra errors** (with one exception: `ask` infra failure denies, never silent-allows).
+4. **Fail open on infra errors, ask on uncertainty.** A rule throw or state I/O failure never blocks. A command the parser cannot certify (unparsable, dynamic value, opaque inline shell, depth exceeded) escalates to `ask` by default, and a dead parser denies (`SecurityOptions`). `ask` infra failure denies, never silent-allows.
 5. **Blacklist semantics** — only `deny` / `ask` / `warning` / `note` / `null`.
 6. **Output convention is the wire format** — `stdout` / `stderr` / exit-code, no JSON for the caller to parse.
 7. **Each plugin compiles its own binary** — plugin isolation; one plugin's iteration doesn't disturb the others.
@@ -186,7 +186,7 @@ The engine is intentionally minimal — its only job is to map `(event, modules)
 ## Operational readiness
 
 - **Failure modes:**
-  - shell-AST WASM fails to load → all command/pipe/redirect rules return `null` (silent), stderr warning.
+  - shell-AST WASM fails to load → fail-closed: deny (`onEngineUnavailable: "deny-all"`, default), stderr error line. `allow-all` restores the silent pass.
   - tmpdir/cache write fails → state lost, hook returns `null` (silent).
   - Rule throws → caught, treated as `null` (silent), logged.
   - Stdin empty/malformed (cc-tools adapter) → adapter exits 0 silent.

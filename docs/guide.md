@@ -10,7 +10,7 @@ Rule recipes, builders, output convention, observability and CLI reference. Move
 - **Tree-shaped escalation** — `ask` rules publish to a per-session filesystem spool. A listener attached anywhere up the parent tree can `allow` / `deny` / `escalate-up`. Exhausting the chain terminates at the harness's native ask UI. Bundled `hook-kit watch` TUI, programmable via `hook-kit subscribe --json`.
 - **State across invocations** — `stateful(id, fn)` rules persist via `TmpdirStore` (default) or any custom `StateStore` implementation. Useful for rate-limiting, sequence detection, session-level invariants.
 - **Adapter bins are small** — anyone can author `hk-cursor-tools`, `hk-opencode-tools`, etc. Same engine, same rule definitions, just a different `stdin → HookEvent → stdout` glue.
-- **Fail-open on infra errors** (Iron Law 4) — hook framework bugs must not block users. Security-critical rules belong in the harness's own deny list. The single exception: `ask` with broken askpass infra denies (so misconfigured plugins surface immediately).
+- **Fail-open on infra errors, ask on uncertainty** (Iron Law 4) — hook framework bugs (a rule throws, state I/O fails) must not block users. A command the parser cannot certify (unparsable, dynamic value, opaque inline-shell body, depth exceeded) escalates to `ask` by default (`SecurityOptions`, EXPERIMENTAL), and a dead shell parser denies. Security-critical rules belong in the harness's own deny list. The single exception: `ask` with broken askpass infra denies (so misconfigured plugins surface immediately).
 
 ---
 
