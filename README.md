@@ -82,7 +82,14 @@ Everything here is deterministic. No part of hook-kit calls a model.
 
 Two failure modes are different on purpose.
 If hook-kit's own machinery fails, the command is denied and an `error` line goes to stderr (fail-closed). That covers a rule that throws, a state store or decision-log write that fails, a shell parser that breaks for a reason other than bad syntax, malformed harness input (for example Claude Code input without `transcript_path`) and an entrypoint that does not load. One knob decides: `SecurityOptions.onInternalError` (`deny`, `ask` or `allow`, default `deny`), or `HOOK_KIT_ON_INTERNAL_ERROR` in the binary's environment; an invalid value is itself an internal error and denies. `HOOK_KIT_ON_INTERNAL_ERROR=allow` restores the old fail-open behaviour. The decision log records the engine-produced terminal with `reasonKind: "internal-error"`.
-If hook-kit cannot tell what a command does, it does not guess: an unparsable command, a dynamic value a rule targets (`$VAR`, `$(...)`), an opaque `bash -c "$X"` body or nesting past the depth limit becomes `ask`, and a shell parser that fails to load denies everything (fail-closed). `SecurityOptions` tunes this; `allow` restores the old silent pass.
+If hook-kit cannot tell what a command does, it never lets it pass in silence. That covers an unparsable command, a command name or a value a rule targets that is not a literal (`$CMD`, `$VAR`, `$(...)`), an opaque `bash -c "$X"` body and nesting past the depth limit. What happens instead is the security profile, and `hook-kit build` makes you choose it with `--security`:
+
+- `strict-deny` denies it. Use it for a guard where nobody should be asked, such as a check that must not be bypassed.
+- `strict-but-asks` asks the person. Use it where hook-kit is the permission system and a person is present.
+
+A shell parser that fails to load denies everything under both. A library caller passes `security: STRICT_DENY` or `STRICT_BUT_ASKS` to `evaluate` or `run`.
+One binary can hold the rules of several tools: `hook-kit build a/rules.ts b/rules.ts --out guard --adapter cc-tools --security strict-deny`.
+The Claude Code adapter also passes events that have no tool (`Stop`, `SubagentStop`, `SessionStart`) to the modules that list them in `events`; a `deny` there exits 2 with the reason on stderr, which blocks the stop.
 The shell `hk` binary never escalates: an `ask` prints `needs review` and exits 1, and the harness decides. Only the Claude Code adapter escalates to a listener. Rules that must never be bypassed belong in the harness's own deny list.
 The known gaps are listed under Status.
 

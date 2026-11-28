@@ -1,0 +1,173 @@
+// The guard as a consumer builds and runs it: two rule files that two separate
+// tools ship, compiled by the real `hook-kit build` CLI into one binary, driven
+// with Claude Code hook events on stdin.
+
+import { afterAll, beforeAll, describe, expect, test } from "bun:test";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { makeSandbox } from "./_sandbox.js";
+import { type HkResult, HOOK_KIT_ROOT, runBin, symlinkDeps } from "./_staged.js";
+
+const TOOL_A_RULES = `
+import { cmd, createModule } from "@questi0nm4rk/hook-kit";
+
+export default [
+  createModule({ id: "tool-a", name: "tool a", events: ["PreToolUse"], matchers: ["Bash"] }, [
+    cmd("rm").deny("rm is blocked", "[tool-a]"),
+  ]),
+];
+`;
+
+const TOOL_B_RULES = `
+import { createModule, custom, deny } from "@questi0nm4rk/hook-kit";
+
+export default () => [
+  createModule({ id: "tool-b-stop", name: "stop gate", events: ["Stop"] }, [
+    custom("stop-gate", (event) =>
+      event.raw.stop_hook_active === true ? null : deny("the checks have not run", "[tool-b]"),
+    ),
+  ]),
+  createModule({ id: "tool-b-write", name: "broken", events: ["PreToolUse"], matchers: ["Write"] }, [
+    custom("broken", () => {
+      throw new Error("rule bug");
+    }),
+  ]),
+];
+`;
+
+const BUILD_TIMEOUT_MS = 120_000;
+const BASE = { session_id: "s1", transcript_path: "/tmp/t.jsonl", cwd: "/tmp" };
+
+function preToolUse(toolName: string, toolInput: Record<string, unknown>): string {
+  return JSON.stringify({
+    ...BASE,
+    hook_event_name: "PreToolUse",
+    tool_name: toolName,
+    tool_input: toolInput,
+  });
+}
+
+describe("one guard binary from two rule files", () => {
+  let root: string;
+  let bin: string;
+  let sandbox: ReturnType<typeof makeSandbox>;
+  let run: (stdin: string) => Promise<HkResult>;
+
+  beforeAll(async () => {
+    root = mkdtempSync(join(tmpdir(), "hook-kit-guard-e2e-"));
+    const entries: string[] = [];
+    for (const [tool, source] of [
+      ["tool-a", TOOL_A_RULES],
+      ["tool-b", TOOL_B_RULES],
+    ] as const) {
+      const dir = join(root, tool);
+      mkdirSync(dir, { recursive: true });
+      writeFileSync(join(dir, "rules.ts"), source, "utf8");
+      symlinkDeps(dir);
+      entries.push(join(dir, "rules.ts"));
+    }
+    bin = join(root, "guard");
+    const build = Bun.spawn(
+      [
+        "bun",
+        join(HOOK_KIT_ROOT, "src", "build", "cli.ts"),
+        "build",
+        ...entries,
+        "--out",
+        bin,
+        "--adapter",
+        "cc-tools",
+        "--security",
+        "strict-deny",
+      ],
+      { cwd: root, stdout: "pipe", stderr: "pipe" },
+    );
+    const [stderr, exit] = await Promise.all([new Response(build.stderr).text(), build.exited]);
+    if (exit !== 0) {
+      throw new Error(`hook-kit build failed (${String(exit)}): ${stderr}`);
+    }
+    sandbox = makeSandbox();
+    run = (stdin) => runBin(bin, stdin, { cwd: sandbox.dir });
+  }, BUILD_TIMEOUT_MS);
+
+  afterAll(() => {
+    rmSync(root, { recursive: true, force: true });
+    sandbox.cleanup();
+  });
+
+  test("a denied Bash command answers with a deny JSON", async () => {
+    const out = await run(preToolUse("Bash", { command: "rm -rf /tmp/x" }));
+    expect(out.exit).toBe(0);
+    expect(JSON.parse(out.stdout)).toEqual({
+      hookSpecificOutput: {
+        hookEventName: "PreToolUse",
+        permissionDecision: "deny",
+        permissionDecisionReason: "[tool-a] rm is blocked",
+      },
+    });
+  });
+
+  test("an allowed Bash command passes in silence", async () => {
+    const out = await run(preToolUse("Bash", { command: "ls /tmp" }));
+    expect(out).toEqual({ exit: 0, stdout: "", stderr: "" });
+  });
+
+  test("a Stop event reaches the stop rule and is blocked with its reason", async () => {
+    const out = await run(JSON.stringify({ ...BASE, hook_event_name: "Stop" }));
+    expect(out.exit).toBe(2);
+    expect(out.stderr).toBe("[tool-b] the checks have not run\n");
+  });
+
+  test("a Stop event the stop rule lets go passes", async () => {
+    const out = await run(
+      JSON.stringify({ ...BASE, hook_event_name: "Stop", stop_hook_active: true }),
+    );
+    expect(out).toEqual({ exit: 0, stdout: "", stderr: "" });
+  });
+
+  test("a rule that throws denies and names the cause", async () => {
+    const out = await run(preToolUse("Write", { file_path: "/tmp/a", content: "x" }));
+    expect(out.exit).toBe(0);
+    const reason = (
+      JSON.parse(out.stdout) as {
+        hookSpecificOutput: { permissionDecision: string; permissionDecisionReason: string };
+      }
+    ).hookSpecificOutput;
+    expect(reason.permissionDecision).toBe("deny");
+    expect(out.stderr + reason.permissionDecisionReason).toContain("rule bug");
+  });
+
+  test("an event the adapter cannot read denies and names the cause", async () => {
+    const out = await run("{not json");
+    expect(out.exit).toBe(2);
+    expect(out.stderr).toContain("HookInputError");
+  });
+
+  test("a PreToolUse event without a tool denies", async () => {
+    const out = await run(JSON.stringify({ ...BASE, hook_event_name: "PreToolUse" }));
+    expect(out.exit).toBe(2);
+    expect(out.stderr).toContain("PreToolUse event without tool_name and tool_input");
+  });
+
+  test("a command shell-ast cannot parse is denied under strict-deny", async () => {
+    const out = await run(preToolUse("Bash", { command: "echo 'unterminated" }));
+    expect(JSON.parse(out.stdout)).toEqual({
+      hookSpecificOutput: {
+        hookEventName: "PreToolUse",
+        permissionDecision: "deny",
+        permissionDecisionReason: "[hook-kit] command could not be parsed — cannot verify",
+      },
+    });
+  });
+
+  test("a build without --security is refused", async () => {
+    const build = Bun.spawn(
+      ["bun", join(HOOK_KIT_ROOT, "src", "build", "cli.ts"), "build", "x.ts", "--out", "x"],
+      { cwd: root, stdout: "pipe", stderr: "pipe" },
+    );
+    const [stderr, exit] = await Promise.all([new Response(build.stderr).text(), build.exited]);
+    expect(exit).toBe(1);
+    expect(stderr).toContain("--security is required, one of: strict-deny, strict-but-asks");
+  });
+});

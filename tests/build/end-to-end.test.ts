@@ -159,9 +159,10 @@ describe("hook-kit build — end to end", () => {
         // is runnable in CI. The contract under test is that --target is
         // forwarded to bun build and the build succeeds.
         const result = await runBuild({
-          entrypoint: join(dir, "src", "hooks.ts"),
+          entrypoints: [join(dir, "src", "hooks.ts")],
           out,
           adapter: "cc-tools",
+          security: "strict-deny",
           target: "bun-linux-x64",
         });
         expect(result.binPath).toBe(out);

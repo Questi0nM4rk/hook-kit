@@ -169,7 +169,12 @@ export async function stageBinary(
     opts.binName ?? (opts.adapter === "cc-tools" ? "hk-cc-tools" : "hk"),
   );
   mkdirSync(join(staged.dir, "dist"), { recursive: true });
-  await runBuild({ entrypoint: staged.entry, out: binPath, adapter: opts.adapter });
+  await runBuild({
+    entrypoints: [staged.entry],
+    out: binPath,
+    adapter: opts.adapter,
+    security: "strict-but-asks",
+  });
   const sandbox = makeSandbox();
   return {
     dir: staged.dir,

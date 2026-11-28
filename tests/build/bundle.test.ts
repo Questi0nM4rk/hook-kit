@@ -9,44 +9,50 @@ const PLUGIN_ROOT_PATH = `\${CLAUDE_PLUGIN_ROOT}/dist/hooks`;
 describe("generateEntrypoint", () => {
   test("imports the claude-code adapter and dynamically loads the user's modules", () => {
     const src = generateEntrypoint({
-      entrypoint: "/abs/path/to/user/hooks.ts",
+      entrypoints: ["/abs/path/to/user/hooks.ts"],
       out: "/dist/hooks",
       adapter: "cc-tools",
+      security: "strict-deny",
     });
     expect(src).toContain('from "@questi0nm4rk/hook-kit/adapters/claude-code"');
     expect(src).toContain("claudeCodeAdapter");
     // BUG-003: user module loaded via dynamic import so its TLA can be awaited.
     expect(src).toContain('import("/abs/path/to/user/hooks.ts")');
-    expect(src).toContain("run(modules, claudeCodeAdapter)");
+    expect(src).toContain("STRICT_DENY as security");
+    expect(src).toContain("run(modules, claudeCodeAdapter, { security })");
   });
 
   test("escapes the entrypoint path safely (uses JSON.stringify semantics)", () => {
     const src = generateEntrypoint({
-      entrypoint: '/path/with spaces/and"quote.ts',
+      entrypoints: ['/path/with spaces/and"quote.ts'],
       out: "/dist/hooks",
       adapter: "cc-tools",
+      security: "strict-deny",
     });
     expect(src).toContain('import("/path/with spaces/and\\"quote.ts")');
   });
 
   test("shell adapter calls runShell after the dynamic import resolves", () => {
     const src = generateEntrypoint({
-      entrypoint: "/abs/hooks.ts",
+      entrypoints: ["/abs/hooks.ts"],
       out: "/dist/hk",
       adapter: "shell",
+      security: "strict-but-asks",
     });
     expect(src).toContain('from "@questi0nm4rk/hook-kit/wrapper/hk"');
     expect(src).toContain('import("/abs/hooks.ts")');
-    expect(src).toContain("runShell(modules);");
+    expect(src).toContain("STRICT_BUT_ASKS as security");
+    expect(src).toContain("runShell(modules, { security });");
   });
 
   test("emits an error handler that fails closed on entrypoint load failure", () => {
     const src = generateEntrypoint({
-      entrypoint: "/abs/hooks.ts",
+      entrypoints: ["/abs/hooks.ts"],
       out: "/dist/hk",
       adapter: "shell",
+      security: "strict-but-asks",
     });
-    expect(src).toContain("runShell([], { startupError: err })");
+    expect(src).toContain("runShell([], { security, startupError: err })");
     expect(src).not.toContain("process.exit(1)");
   });
 });

@@ -26,9 +26,14 @@ const HookInputSchema = z.object({
   transcript_path: z.string(),
   cwd: z.string(),
   hook_event_name: z.string(),
-  tool_name: z.string(),
-  tool_input: z.record(z.string(), z.unknown()),
+  tool_name: z.string().optional(),
+  tool_input: z.record(z.string(), z.unknown()).optional(),
 });
+
+/** Events that judge a tool call: without a tool they cannot be judged. Every
+ *  other event (Stop, SubagentStop, SessionStart, …) has no tool and reaches
+ *  the modules with an empty `toolName` and `toolInput`. */
+const TOOL_EVENTS: ReadonlySet<string> = new Set(["PreToolUse", "PostToolUse"]);
 
 /** What the adapter would write/exit, separated from the side effects so
  *  tests can assert against a value without mocking process.* .
@@ -303,6 +308,14 @@ export function parseHookInput(rawText: string): HookEvent {
   } catch (cause) {
     throw new HookInputError(cause);
   }
+  if (
+    TOOL_EVENTS.has(parsed.hook_event_name) &&
+    (parsed.tool_name === undefined || parsed.tool_input === undefined)
+  ) {
+    throw new HookInputError(
+      new Error(`${parsed.hook_event_name} event without tool_name and tool_input`),
+    );
+  }
   const original =
     typeof json === "object" && json !== null && !Array.isArray(json)
       ? (json as Readonly<Record<string, unknown>>)
@@ -312,8 +325,8 @@ export function parseHookInput(rawText: string): HookEvent {
     sessionId: parsed.session_id,
     cwd: parsed.cwd,
     transcriptPath: parsed.transcript_path,
-    toolName: parsed.tool_name,
-    toolInput: parsed.tool_input,
+    toolName: parsed.tool_name ?? "",
+    toolInput: parsed.tool_input ?? {},
     raw: original,
   };
 }

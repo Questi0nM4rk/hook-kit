@@ -10,10 +10,12 @@ import { registerListener } from "../escalation/listeners.js";
 import { runWatchTui } from "../escalation/watch-tui.js";
 import { VERSION } from "../version.js";
 import {
-  type AdapterName,
   BuildError,
+  type BundleOptions,
   generateHooksJson,
   runBuild,
+  SECURITY_PROFILES,
+  type SecurityProfileName,
   SUPPORTED_ADAPTERS,
 } from "./bundle.js";
 
@@ -21,11 +23,20 @@ const HELP = `\
 hook-kit — framework for building shell-wrapper hook binaries
 
 Build:
-  hook-kit build <entrypoint> --out <path>
+  hook-kit build <entrypoint>... --out <path>
+                              --security strict-deny|strict-but-asks
                               [--adapter shell|cc-tools]   (default: shell)
                               [--target <bun-target>]      (e.g. bun-linux-arm64)
                               [--hooks-json <path>] [--binary-command <s>]
                               [--hook-timeout <seconds>]
+
+  Several entrypoints (rule files that separate tools ship) give one binary.
+
+  --security is the profile compiled in, for a command the engine cannot
+  certify (unparsable, a dynamic value, an opaque inline script):
+    strict-deny       — deny it. For a guard nobody should be asked about.
+    strict-but-asks   — ask the person. For a harness with a person present.
+  An internal error (a rule that throws, an unreadable event) denies in both.
 
   Adapter modes:
     shell     (default) — produces an \`hk\`-style wrapper. Substitutes for
@@ -103,39 +114,51 @@ function writeErr(message: string): void {
 
 // ──────────────────────────── build ──────────────────────────────
 
-async function buildCommand(argv: readonly string[]): Promise<number> {
-  const entrypoint = positionals(argv)[0];
-  if (entrypoint === undefined) {
-    writeErr("hook-kit build: missing <entrypoint>\n");
-    writeErr(HELP);
-    return 1;
+/** Read and check the `build` arguments. A string is the error to print. */
+function parseBuildArgs(argv: readonly string[]): BundleOptions | string {
+  const entrypoints = positionals(argv);
+  if (entrypoints.length === 0) {
+    return `hook-kit build: missing <entrypoint>\n${HELP}`;
   }
   const out = getArg(argv, "--out");
   if (out === undefined) {
-    writeErr("hook-kit build: --out is required\n");
+    return "hook-kit build: --out is required\n";
+  }
+  const adapter = getArg(argv, "--adapter") ?? "shell";
+  if (!isOneOf(adapter, SUPPORTED_ADAPTERS)) {
+    return `hook-kit build: unsupported adapter "${adapter}" (supported: ${SUPPORTED_ADAPTERS.join(", ")})\n`;
+  }
+  const profiles = Object.keys(SECURITY_PROFILES) as SecurityProfileName[];
+  const security = getArg(argv, "--security");
+  if (security === undefined || !isOneOf(security, profiles)) {
+    return `hook-kit build: --security is required, one of: ${profiles.join(", ")} (found: ${String(security)})\n`;
+  }
+  return { entrypoints, out, adapter, security, ...optional("target", getArg(argv, "--target")) };
+}
+
+function isOneOf<T extends string>(value: string, allowed: readonly T[]): value is T {
+  return (allowed as readonly string[]).includes(value);
+}
+
+async function buildCommand(argv: readonly string[]): Promise<number> {
+  const opts = parseBuildArgs(argv);
+  if (typeof opts === "string") {
+    writeErr(opts);
     return 1;
   }
-  const adapterArg = getArg(argv, "--adapter") ?? "shell";
-  if (!(SUPPORTED_ADAPTERS as readonly string[]).includes(adapterArg)) {
-    writeErr(
-      `hook-kit build: unsupported adapter "${adapterArg}" (supported: ${SUPPORTED_ADAPTERS.join(", ")})\n`,
-    );
-    return 1;
-  }
-  const adapter = adapterArg as AdapterName;
-  const target = getArg(argv, "--target");
+  const { entrypoints, out } = opts;
+  const [entrypoint] = entrypoints;
 
   try {
-    const result = await runBuild({
-      entrypoint,
-      out,
-      adapter,
-      ...optional("target", target),
-    });
+    const result = await runBuild(opts);
     writeErr(`hook-kit: compiled ${result.binPath}\n`);
 
     const hooksJsonPath = getArg(argv, "--hooks-json");
-    if (hooksJsonPath !== undefined) {
+    if (hooksJsonPath !== undefined && entrypoints.length > 1) {
+      writeErr("hook-kit build: --hooks-json takes one entrypoint\n");
+      return 1;
+    }
+    if (hooksJsonPath !== undefined && entrypoint !== undefined) {
       const code = await writeHooksJson(argv, entrypoint, out, hooksJsonPath);
       if (code !== 0) {
         return code;
