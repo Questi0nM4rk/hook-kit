@@ -151,3 +151,10 @@ export function unwrappedName(u: UnwrappedCall, strictPath = false): string {
   }
   return resolvedCmd(u) ?? "";
 }
+
+/** True when shell-ast could not read the command name of `u` as a literal
+ *  (`$CMD -rf /`, `sudo $CMD`, `/bin/r* x`): no rule can prove such a call is
+ *  not its target. */
+export function isDynamicCommand(u: UnwrappedCall): boolean {
+  return u.kind === "wrapped-opaque" && u.reason === "dynamic-command";
+}

@@ -11,4 +11,6 @@ coverage = true
 # them in-process (e.g. tests/build/verify.test.ts) would otherwise drag the
 # `All files` aggregate row the floor parser reads. Exclude scripts/ from the
 # coverage report so the floor measures src/ alone, as documented in CLAUDE.md.
-coveragePathIgnorePatterns = ["scripts/**"]
+# A dependency linked from a local checkout is read from its source, outside
+# node_modules, so it would count too: keep shell-ast out by name.
+coveragePathIgnorePatterns = ["scripts/**", "**/shell-ast/**"]

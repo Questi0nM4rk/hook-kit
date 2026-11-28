@@ -48,9 +48,10 @@ describe("SA-02 opaque inline-shell body", () => {
     expect(out.terminal).toBeNull();
   });
 
-  test("does NOT escalate a non-shell opaque wrapper (sudo $X)", async () => {
+  test("a dynamic command behind a non-shell wrapper (sudo $X) escalates as a dynamic command word", async () => {
     const out = await runModule({ module: mod(), command: "sudo $X" });
-    expect(out.terminal).toBeNull();
+    expect(out.terminal?.kind).toBe("ask");
+    expect(out.terminal?.reason).toContain("command word is dynamic");
   });
 
   test("still recurses into a STATIC inline-shell body (regression guard)", async () => {

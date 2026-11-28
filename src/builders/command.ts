@@ -20,7 +20,7 @@ import {
 } from "../core/decision.js";
 import { escalateUncertain } from "../core/security.js";
 import type { Decision, EvalContext, HookEvent, Rule } from "../core/types.js";
-import { expandFlags, hasFlag, unwrappedName } from "../engine/helpers.js";
+import { expandFlags, hasFlag, isDynamicCommand, unwrappedName } from "../engine/helpers.js";
 
 /** @stable @since 1.0.0 */
 export function cmd(command: string, ...sub: string[]): CommandRuleBuilder {
@@ -336,23 +336,7 @@ class CommandRuleBuilder {
         for (const call of findCalls(ast)) {
           const u = unwrapCall(call, ctx.shellAstOpts);
           if (u === null) {
-            // SA-01: unwrapCall returns null exactly when the command WORD is
-            // dynamic ($CMD, ${CMD}, $(which rm)) — we cannot certify it is NOT
-            // this rule's target. For terminal (deny/ask) security rules,
-            // escalate per ctx.security.uncertaintyDecision instead of the
-            // silent skip that would let any cmd() deny be bypassed with a
-            // single token. escalateUncertain returns null for annotation
-            // (warning/note) rules, so they stay silent — promoting an
-            // informational annotation would invert severity.
-            const esc = escalateUncertain(
-              decision,
-              ctx.security,
-              `command word is dynamic — cannot verify the "${cfg.command}" rule`,
-            );
-            if (esc !== null) {
-              return esc;
-            }
-            continue;
+            continue; // an assignment-only statement (`X=1`) runs no command
           }
           // See `unwrappedName` in engine/helpers.ts for the dispatch policy.
           // `resolved` is the basename-scoped name (resolvedCmd(u) ?? ""); in
@@ -363,6 +347,20 @@ class CommandRuleBuilder {
           const resolved = resolvedCmd(u) ?? "";
           const name = cfg.strictPath ? unwrappedName(u, true) : resolved;
           if (name !== cfg.command) {
+            if (isDynamicCommand(u)) {
+              // SA-01: the command name is not a literal ($CMD, sudo $CMD,
+              // /bin/r*), so it cannot be certified as NOT this rule's target.
+              // A terminal rule escalates per ctx.security.uncertaintyDecision;
+              // escalateUncertain returns null for warning/note rules.
+              const esc = escalateUncertain(
+                decision,
+                ctx.security,
+                `command word is dynamic — cannot verify the "${cfg.command}" rule`,
+              );
+              if (esc !== null) {
+                return esc;
+              }
+            }
             continue;
           }
 

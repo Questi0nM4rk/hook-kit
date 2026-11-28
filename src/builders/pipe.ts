@@ -12,7 +12,7 @@ import {
 } from "../core/decision.js";
 import { escalateUncertain } from "../core/security.js";
 import type { Decision, EvalContext, HookEvent, Rule } from "../core/types.js";
-import { unwrappedName } from "../engine/helpers.js";
+import { isDynamicCommand, unwrappedName } from "../engine/helpers.js";
 
 /** @stable @since 1.0.0 */
 export function pipe(from: readonly string[], into: readonly string[]): PipeRuleBuilder {
@@ -103,15 +103,17 @@ function stmtToCmdName(
   // resolve differently than in every other builder.
   const u = unwrapCall(cmd, shellAstOpts);
   if (u === null) {
-    // unwrapCall returns null when the command WORD is dynamic ($SHELL,
-    // $(which sh)) — the same one-token signal command.ts (SA-01) escalates on.
+    return null; // an assignment-only statement runs no command
+  }
+  // A command name that is not a literal ($SHELL, $(which sh), sudo $X) — the
+  // same signal command.ts (SA-01) escalates on.
+  if (isDynamicCommand(u)) {
     return DYNAMIC_WORD;
   }
   // Shares the policy in `unwrappedName` (engine/helpers.ts) — same dispatch
   // as command.ts so a sudo-wrapped pipe target matches on u.cmd ("bash" in
   // `curl | sudo bash`) and a wrapped-script target matches on u.wrapper
-  // ("bash" in `curl | bash -c '…'`). A dynamic word that survived unwrapCall
-  // (e.g. `sudo $X`) resolves to "" via resolvedCmd → treat as DYNAMIC_WORD.
+  // ("bash" in `curl | bash -c '…'`).
   const name = unwrappedName(u);
   return name === "" ? DYNAMIC_WORD : name;
 }

@@ -287,7 +287,7 @@ function scanCommands(
   for (const call of findCalls(ast)) {
     const u = unwrapCall(call, shellAstOpts);
     if (u === null) {
-      continue; // dynamic command word — cmd() rules own that case (SA-01)
+      continue; // an assignment-only statement runs no command
     }
     const result = scanCall(u, mode, pattern);
     if (result.match) {
