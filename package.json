@@ -101,6 +101,7 @@
     "prepare": "lefthook install"
   },
   "dependencies": {
+    "@clack/core": "1.6.0",
     "@questi0nm4rk/shell-ast": "link:/home/qs_m4rk/.t3/worktrees/shell-ast/qsm-stack-beta-0ce529d0efd30b13",
     "zod": "^4.4.3"
   },

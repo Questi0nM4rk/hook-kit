@@ -1,42 +1,15 @@
-// Minimal interactive TUI for `hook-kit watch`.
-// Two modes:
-//   - "list": shows pending requests with ↑/↓/j/k navigation and a/d/e/q
-//     keystrokes to act on the highlighted row.
-//   - "prompt": one-line reason prompt activated when the user picks an
-//     action; Enter commits, Esc cancels back to list.
-//
-// Render is a pure function over state for testability. The IO loop
-// (process.stdin raw mode + setInterval poll) lives in `runWatchTui`.
+// `hook-kit watch`: the place a person answers asks. A list of pending
+// requests, the selected one's details, and three actions that each take an
+// optional typed reason. Drawn with the qsm TUI kit (src/lib/tui.ts) on
+// @clack/core: `watchFrame` is a pure function of a view, clack reads the keys.
 
+import type { Readable, Writable } from "node:stream";
+import { getColumns, Prompt } from "@clack/core";
+import { paint, type Role } from "../lib/tui.js";
 import { listPending, listSessions, submitDecision } from "./broker.js";
 import type { AskRequest } from "./envelope.js";
 import { forwardUp } from "./forward.js";
 import { registerListener } from "./listeners.js";
-
-// ─────────────────────── ANSI escape helpers ────────────────────────
-
-const ESC = "\x1b";
-const CLEAR_SCREEN = `${ESC}[2J${ESC}[H`;
-const CLEAR_LINE = `${ESC}[K`;
-const HIDE_CURSOR = `${ESC}[?25l`;
-const SHOW_CURSOR = `${ESC}[?25h`;
-const ALT_BUFFER_ON = `${ESC}[?1049h`;
-const ALT_BUFFER_OFF = `${ESC}[?1049l`;
-
-const fg = {
-  reset: `${ESC}[0m`,
-  bold: `${ESC}[1m`,
-  dim: `${ESC}[2m`,
-  reverse: `${ESC}[7m`,
-  red: `${ESC}[31m`,
-  green: `${ESC}[32m`,
-  yellow: `${ESC}[33m`,
-  blue: `${ESC}[34m`,
-  cyan: `${ESC}[36m`,
-  gray: `${ESC}[90m`,
-};
-
-// ─────────────────────────── State ──────────────────────────────────
 
 export type DecideAction = "allow" | "deny" | "escalate-up";
 
@@ -45,47 +18,60 @@ export interface PendingRow {
   readonly observedAt: number;
 }
 
-export type TuiMode =
-  | { kind: "list" }
-  | { kind: "prompt"; action: DecideAction; reasonBuffer: string };
+export type WatchMode =
+  | { readonly kind: "list" }
+  | { readonly kind: "reason"; readonly action: DecideAction; readonly text: string };
 
-export interface TuiState {
+/** Everything one frame shows. */
+export interface WatchView {
   readonly rows: readonly PendingRow[];
-  readonly selectedIndex: number;
-  readonly mode: TuiMode;
-  readonly listenerCount: number;
-  readonly statusMessage?: { text: string; level: "info" | "ok" | "warn" | "error" };
+  /** index of the highlighted row */
+  readonly at: number;
+  readonly mode: WatchMode;
+  readonly listeners: number;
+  readonly help: boolean;
+  /** the result of the last action */
+  readonly status?: { readonly text: string; readonly role: Role };
 }
 
-// ─────────────────────────── Render ─────────────────────────────────
+/** The action letters of this tool, beside the kit's key map. */
+const ACTIONS: Readonly<Record<string, DecideAction>> = {
+  a: "allow",
+  d: "deny",
+  e: "escalate-up",
+};
+const ACTION_ROLE: Readonly<Record<DecideAction, Role>> = {
+  allow: "good",
+  deny: "danger",
+  "escalate-up": "warn",
+};
 
-const COL_SESSION = 18;
-const COL_REQID = 10;
-const COL_AGE = 6;
-const COL_TOOL = 8;
+const KEY_MAP = "↑/↓ or j/k move   a allow   d deny   e escalate   esc or q cancel   ? help";
+const KEY_HELP = [
+  "↑ or k, ↓ or j   move between the requests",
+  "a                allow the highlighted request",
+  "d                deny it",
+  "e                escalate it to the parent session",
+  "enter            confirm the action, with the reason typed so far",
+  "esc or q         leave the reason, or quit from the list",
+  "?                show or hide this help",
+];
+const REASON_KEYS = "type a reason (optional)   enter confirm   esc cancel";
 
-// ─────────────────── Layout / time / input constants ──────────────────
 const MS_PER_SECOND = 1000;
 const SECONDS_PER_MINUTE = 60;
 const MINUTES_PER_HOUR = 60;
-/** Short-sha length for git refs shown in the detail pane. */
 const GIT_SHORT_SHA_LEN = 7;
-/** Minimum value column width before truncation; protects narrow terminals. */
-const MIN_VALUE_COL_WIDTH = 8;
-/** Slack reserved beyond `labelWidth` for the "│ " prefix (2 chars) and trailing-space gutter (2 chars). */
-const LABEL_GUTTER_PAD = 4;
-/** Spacers between row columns in the list view (one space + one separator). */
-const LIST_ROW_GUTTER = 2;
-/** Padding lines so the prompt area is anchored at the bottom of the screen. */
-const MIN_RENDER_LINES = 30;
-/** Fallback terminal width when stdout.columns is unavailable (test harness). */
-const FALLBACK_TERM_WIDTH = 100;
-/** Status-message auto-clear interval after an action. */
-const STATUS_REFRESH_MS = 1500;
-/** Default poll interval for stdin reads in the IO loop. */
+const COL_SESSION = 18;
+const COL_REQID = 10;
+const COL_AGE = 4;
+const COL_TOOL = 8;
+/** Two blank cells between neighbours: two bodies never touch. */
+const GAP = "  ";
+const LABEL_WIDTH = 11;
+const MIN_TEXT_WIDTH = 8;
+const FALLBACK_WIDTH = 80;
 const DEFAULT_POLL_MS = 250;
-/** ASCII control-character threshold (everything below SP is a control). */
-const ASCII_CTRL_THRESHOLD = 0x20;
 
 function fmtAge(ms: number): string {
   const s = Math.floor(ms / MS_PER_SECOND);
@@ -93,74 +79,33 @@ function fmtAge(ms: number): string {
     return `${String(s)}s`;
   }
   const m = Math.floor(s / SECONDS_PER_MINUTE);
-  if (m < MINUTES_PER_HOUR) {
-    return `${String(m)}m`;
-  }
-  const h = Math.floor(m / MINUTES_PER_HOUR);
-  return `${String(h)}h`;
+  return m < MINUTES_PER_HOUR ? `${String(m)}m` : `${String(Math.floor(m / MINUTES_PER_HOUR))}h`;
 }
 
 function truncate(s: string, max: number): string {
-  if (s.length <= max) {
-    return s;
-  }
-  if (max <= 1) {
-    return "…";
-  }
-  return `${s.slice(0, max - 1)}…`;
+  return s.length <= max ? s : `${s.slice(0, Math.max(0, max - 1))}…`;
 }
 
-function fmtDetails(req: AskRequest): string {
-  const input = req.toolInput;
-  const command = typeof input.command === "string" ? input.command : undefined;
-  if (command !== undefined) {
-    return command;
-  }
-  const filePath = pickFirstString(input, ["file_path", "notebook_path", "path"]);
-  if (filePath !== undefined) {
-    return filePath;
+/** What the request wants to do: the command, the file, or the raw input. */
+function subject(req: AskRequest): string {
+  for (const key of ["command", "file_path", "notebook_path", "path"]) {
+    const value = req.toolInput[key];
+    if (typeof value === "string") {
+      return value;
+    }
   }
   return JSON.stringify(req.toolInput);
 }
 
-/** First string-valued entry in `src` for the given keys, in order; undefined if none match. */
-function pickFirstString(
-  src: Record<string, unknown>,
-  keys: readonly string[],
-): string | undefined {
-  for (const k of keys) {
-    const v = src[k];
-    if (typeof v === "string") {
-      return v;
-    }
-  }
-  return;
-}
-
-/** Prompt-footer color per DecideAction (allow=green, deny=red, escalate=yellow). */
-function actionColor(action: DecideAction): string {
-  if (action === "allow") {
-    return fg.green;
-  }
-  if (action === "deny") {
-    return fg.red;
-  }
-  return fg.yellow;
-}
-
 function fmtGit(g: NonNullable<AskRequest["git"]>): string {
-  const parts: string[] = [];
-  if (g.branch !== undefined) {
-    parts.push(g.branch);
-  }
-  if (g.dirty === true) {
-    parts.push("(dirty)");
-  }
-  parts.push(`@ ${g.sha.slice(0, GIT_SHORT_SHA_LEN)}`);
-  if (g.remote !== undefined) {
-    parts.push(`origin: ${g.remote}`);
-  }
-  return parts.join(" ");
+  return [
+    g.branch,
+    g.dirty === true ? "(dirty)" : undefined,
+    `@ ${g.sha.slice(0, GIT_SHORT_SHA_LEN)}`,
+    g.remote === undefined ? undefined : `origin: ${g.remote}`,
+  ]
+    .filter((part) => part !== undefined)
+    .join(" ");
 }
 
 function fmtExpires(iso: string, now: number): string {
@@ -168,26 +113,37 @@ function fmtExpires(iso: string, now: number): string {
   if (Number.isNaN(expires)) {
     return iso;
   }
-  const ms = expires - now;
-  if (ms <= 0) {
-    return "expired";
-  }
-  return `in ${fmtAge(ms)}`;
+  return expires <= now ? "expired" : `in ${fmtAge(expires - now)}`;
 }
 
-function fmtHarness(h: AskRequest["harness"]): string {
-  return h.version === undefined ? h.name : `${h.name} ${h.version}`;
+/** Where and how a frame is drawn. */
+interface Canvas {
+  readonly width: number;
+  readonly now: number;
+  readonly color: boolean;
 }
 
-/** Render a multi-line detail pane for the selected request. Empty list when
- *  no row is selected. Each line is width-truncated. */
-function renderDetail(req: AskRequest, w: number, now: number): string[] {
-  const lines: string[] = [];
-  const title = `┌─ details: ${req.id} `;
-  lines.push(`${fg.gray}${title}${"─".repeat(Math.max(0, w - title.length))}${fg.reset}`);
+function rowLine(row: PendingRow, here: boolean, { width, now, color }: Canvas): string {
+  const fixed = [
+    truncate(row.request.sessionId, COL_SESSION).padEnd(COL_SESSION),
+    truncate(row.request.id, COL_REQID).padEnd(COL_REQID),
+    fmtAge(now - row.observedAt).padEnd(COL_AGE),
+    truncate(row.request.toolName, COL_TOOL).padEnd(COL_TOOL),
+  ].join(GAP);
+  const budget = Math.max(MIN_TEXT_WIDTH, width - fixed.length - 2 * GAP.length);
+  const cells = `${fixed}${GAP}${truncate(subject(row.request), budget)}`;
+  return here ? `› ${paint(cells, "accent", color)}` : `  ${cells}`;
+}
 
+function detailLines(req: AskRequest, width: number, now: number, c: boolean): string[] {
+  const annotations = (req.annotations ?? "").split("\n").filter((line) => line !== "");
   const fields: [string, string | undefined][] = [
-    ["harness", fmtHarness(req.harness)],
+    [
+      "harness",
+      req.harness.version === undefined
+        ? req.harness.name
+        : `${req.harness.name} ${req.harness.version}`,
+    ],
     ["project", req.cwd === "" ? undefined : req.cwd],
     ["git", req.git === undefined ? undefined : fmtGit(req.git)],
     ["transcript", req.transcriptPath === "" ? undefined : req.transcriptPath],
@@ -195,394 +151,248 @@ function renderDetail(req: AskRequest, w: number, now: number): string[] {
     ["expires", fmtExpires(req.expiresAt, now)],
     ["label", req.label],
     ["reason", req.reason === "" ? undefined : req.reason],
-    ["command", fmtDetails(req)],
+    ["command", subject(req)],
+    ...annotations.map((line, i): [string, string] => [i === 0 ? "annotations" : "", line]),
   ];
-
-  const labelWidth = 11;
-  const valueBudget = Math.max(MIN_VALUE_COL_WIDTH, w - LABEL_GUTTER_PAD - labelWidth);
-  for (const [name, value] of fields) {
-    if (value === undefined) {
-      continue;
-    }
-    const label = `${name}:`.padEnd(labelWidth);
-    lines.push(
-      `${fg.gray}│${fg.reset} ${fg.dim}${label}${fg.reset} ${truncate(value, valueBudget)}`,
-    );
-  }
-
-  // Annotations carry their own per-line `[label] warning|note: msg` format,
-  // so render one row per line with the label only on the first entry. Keeps
-  // the human reviewer in sync with the context the AI would have seen.
-  if (req.annotations !== undefined && req.annotations !== "") {
-    const annLines = req.annotations.split("\n").filter((l) => l !== "");
-    annLines.forEach((line, idx) => {
-      const label = (idx === 0 ? "annotations:" : "").padEnd(labelWidth);
-      lines.push(
-        `${fg.gray}│${fg.reset} ${fg.dim}${label}${fg.reset} ${truncate(line, valueBudget)}`,
-      );
-    });
-  }
-
-  lines.push(`${fg.gray}└${"─".repeat(Math.max(0, w - 1))}${fg.reset}`);
-  return lines;
-}
-
-function statusColor(level: NonNullable<TuiState["statusMessage"]>["level"]): string {
-  switch (level) {
-    case "ok":
-      return fg.green;
-    case "warn":
-      return fg.yellow;
-    case "error":
-      return fg.red;
-    default:
-      return fg.cyan;
-  }
-}
-
-// biome-ignore lint/complexity/noExcessiveCognitiveComplexity: TUI render — header + row list + detail pane + footer/prompt are sequential layers; splitting fragments the single-frame contract.
-export function renderTui(state: TuiState, terminalWidth: number, now: number): string {
-  const lines: string[] = [];
-  const w = Math.max(60, terminalWidth);
-  const selected = state.rows[state.selectedIndex];
-
-  // ─ Header
-  const title = `${fg.bold}hook-kit watch${fg.reset}`;
-  const counts = `${String(state.rows.length)} pending  ·  ${String(state.listenerCount)} listener${state.listenerCount === 1 ? "" : "s"} attached`;
-  lines.push(
-    `${title}${" ".repeat(Math.max(1, w - "hook-kit watch".length - counts.length))}${fg.dim}${counts}${fg.reset}`,
+  const budget = Math.max(MIN_TEXT_WIDTH, width - LABEL_WIDTH - 2 * GAP.length);
+  return fields.flatMap(([name, value]) =>
+    value === undefined
+      ? []
+      : [`${GAP}${paint(name.padEnd(LABEL_WIDTH), "muted", c)}${GAP}${truncate(value, budget)}`],
   );
-  lines.push("");
-
-  // ─ Column header
-  const header = [
-    "SESSION".padEnd(COL_SESSION),
-    "REQ-ID".padEnd(COL_REQID),
-    "AGE".padEnd(COL_AGE),
-    "TOOL".padEnd(COL_TOOL),
-    "DETAILS",
-  ].join("  ");
-  lines.push(`  ${fg.gray}${header}${fg.reset}`);
-
-  // ─ Rows
-  if (state.rows.length === 0) {
-    lines.push(`  ${fg.dim}(no pending requests — waiting…)${fg.reset}`);
-  } else {
-    for (let i = 0; i < state.rows.length; i++) {
-      const row = state.rows[i];
-      if (row === undefined) {
-        continue;
-      }
-      const age = fmtAge(now - row.observedAt);
-      const detailsBudget = Math.max(
-        MIN_VALUE_COL_WIDTH,
-        w - (COL_SESSION + COL_REQID + COL_AGE + COL_TOOL + LIST_ROW_GUTTER + MIN_VALUE_COL_WIDTH),
-      );
-      const cells = [
-        truncate(row.request.sessionId, COL_SESSION).padEnd(COL_SESSION),
-        truncate(row.request.id, COL_REQID).padEnd(COL_REQID),
-        age.padEnd(COL_AGE),
-        truncate(row.request.toolName, COL_TOOL).padEnd(COL_TOOL),
-        truncate(fmtDetails(row.request), detailsBudget),
-      ].join("  ");
-      const isSelected = i === state.selectedIndex;
-      const prefix = isSelected ? `${fg.cyan}❯${fg.reset} ` : "  ";
-      const body = isSelected ? `${fg.bold}${cells}${fg.reset}` : cells;
-      lines.push(`${prefix}${body}`);
-    }
-  }
-
-  // ─ Detail pane for the selected row
-  if (selected !== undefined) {
-    lines.push("");
-    lines.push(...renderDetail(selected.request, w, now));
-  }
-
-  // ─ Padding so the prompt area is anchored
-  while (lines.length < MIN_RENDER_LINES) {
-    lines.push("");
-  }
-
-  // ─ Footer / prompt
-  if (state.mode.kind === "prompt") {
-    const action = state.mode.action.toUpperCase();
-    const color = actionColor(state.mode.action);
-    const target =
-      selected === undefined
-        ? "<no selection>"
-        : `${selected.request.id} (${selected.request.toolName})`;
-    lines.push(
-      `${color}${fg.bold}${action}${fg.reset}  reason for ${target} — Enter to submit, Esc to cancel`,
-    );
-    lines.push(`${fg.bold}>${fg.reset} ${state.mode.reasonBuffer}${fg.dim}_${fg.reset}`);
-  } else {
-    const help = [
-      `${fg.cyan}↑↓${fg.reset}/${fg.cyan}jk${fg.reset} select`,
-      `${fg.green}a${fg.reset}llow`,
-      `${fg.red}d${fg.reset}eny`,
-      `${fg.yellow}e${fg.reset}scalate-up`,
-      `${fg.cyan}q${fg.reset}uit`,
-    ].join("  ·  ");
-    lines.push(help);
-    if (state.statusMessage === undefined) {
-      lines.push("");
-    } else {
-      lines.push(`${statusColor(state.statusMessage.level)}${state.statusMessage.text}${fg.reset}`);
-    }
-  }
-
-  return lines.map((l) => `${l}${CLEAR_LINE}`).join("\n");
 }
 
-// ─────────────────────────── IO loop ────────────────────────────────
+function footer(view: WatchView, selected: PendingRow | undefined, c: boolean): string[] {
+  if (view.mode.kind === "reason") {
+    const target =
+      selected === undefined ? "nothing" : `${selected.request.id} (${selected.request.toolName})`;
+    return [
+      `${paint(view.mode.action.toUpperCase(), ACTION_ROLE[view.mode.action], c)}${GAP}${target}`,
+      `> ${view.mode.text}_`,
+      "",
+      paint(REASON_KEYS, "muted", c),
+    ];
+  }
+  const status =
+    view.status === undefined ? [] : [paint(view.status.text, view.status.role, c), ""];
+  return [...status, ...(view.help ? KEY_HELP : [KEY_MAP]).map((line) => paint(line, "muted", c))];
+}
+
+/** One frame: the title with the counts, the requests, the highlighted one's
+ *  details, then the last result and the key map, or the reason being typed.
+ *  Blocks are parted by a blank line. With `color` false it is plain text. */
+export function watchFrame(view: WatchView, color: boolean, width: number, now: number): string {
+  const selected = view.rows[view.at];
+  const counts = `${String(view.rows.length)} pending${GAP}${String(view.listeners)} listening`;
+  const rows =
+    view.rows.length === 0
+      ? [`${GAP}${paint("no pending requests, waiting", "muted", color)}`]
+      : view.rows.map((row, i) => rowLine(row, i === view.at, { width, now, color }));
+  const details =
+    selected === undefined ? [] : ["", ...detailLines(selected.request, width, now, color)];
+  return [
+    `${paint("hook-kit watch", "title", color)}${GAP}${paint(counts, "muted", color)}`,
+    "",
+    ...rows,
+    ...details,
+    "",
+    ...footer(view, selected, color),
+  ].join("\n");
+}
+
+type ReasonMode = Extract<WatchMode, { kind: "reason" }>;
+
+/** One key while a reason is typed. Esc leaves the reason and `q` is a letter:
+ *  clack reads both as cancel, so `stay` tells the prompt not to end. */
+function typeReason(
+  mode: ReasonMode,
+  char: string | undefined,
+  key: { readonly name?: string | undefined; readonly ctrl?: boolean | undefined },
+): { readonly mode: WatchMode; readonly stay: boolean; readonly confirm: boolean } {
+  if (key.name === "escape") {
+    return { mode: { kind: "list" }, stay: true, confirm: false };
+  }
+  if (key.name === "return") {
+    return { mode, stay: false, confirm: true };
+  }
+  if (key.name === "backspace") {
+    return { mode: { ...mode, text: mode.text.slice(0, -1) }, stay: false, confirm: false };
+  }
+  if (char !== undefined && char >= " " && key.ctrl !== true) {
+    return { mode: { ...mode, text: mode.text + char }, stay: char === "q", confirm: false };
+  }
+  return { mode, stay: false, confirm: false };
+}
 
 export interface RunWatchTuiOptions {
   readonly sessionFilter?: string;
   readonly childrenOf?: string;
   readonly pollMs?: number;
-  /**
-   * Override the listener-marker root. Used by tests; production reads the
-   * default ~/.cache/hook-kit/sessions.
-   */
+  /** The spool root; ~/.cache/hook-kit/sessions when absent. */
   readonly root?: string;
+  /** where keys come from; the terminal when absent */
+  readonly input?: Readable;
+  /** where clack draws; the terminal when absent */
+  readonly output?: Writable;
+  /** called with every frame as plain text, for a capture */
+  readonly onFrame?: (plain: string) => void;
 }
 
-interface MutableState {
-  rows: PendingRow[];
-  selectedIndex: number;
-  mode: TuiMode;
-  listenerCount: number;
-  statusMessage: { text: string; level: "info" | "ok" | "warn" | "error" } | undefined;
-  attachedSessions: Map<string, () => void>;
+/** clack ends a prompt on enter and on a cancel key. `watch` stays open on
+ *  both: enter confirms one action, and esc or q only leave the reason. */
+class WatchPrompt extends Prompt<undefined> {
+  /** Set by a key that clack reads as cancel but that must not end `watch`. */
+  stay = false;
+
+  protected override _shouldSubmit(): boolean {
+    return false;
+  }
+
+  protected override close(): void {
+    if (this.stay) {
+      this.stay = false;
+      this.state = "active";
+      this.redraw();
+      return;
+    }
+    super.close();
+  }
+
+  /** clack redraws on a key; `resize` is its own hook for a redraw without one. */
+  redraw(): void {
+    this.output.emit("resize");
+  }
 }
 
-function refreshRows(state: MutableState, opts: RunWatchTuiOptions): void {
-  const filter = opts.sessionFilter;
+/** The pending requests of every watched session, oldest first. A session
+ *  seen for the first time gets this process's listener marker. */
+function readRows(
+  opts: RunWatchTuiOptions,
+  attached: Map<string, () => void>,
+  previous: readonly PendingRow[],
+): PendingRow[] {
+  const root = opts.root === undefined ? {} : { root: opts.root };
+  const children = opts.childrenOf === undefined ? {} : { childrenOf: opts.childrenOf };
   const sessions =
-    filter === undefined
-      ? listSessions(opts.childrenOf === undefined ? {} : { childrenOf: opts.childrenOf })
-      : [{ sessionId: filter }];
-  const seenRowIds = new Set<string>();
-  const newRows: PendingRow[] = [];
-  for (const s of sessions) {
-    const sid = (s as { sessionId: string }).sessionId;
-    // Re-attach a listener marker on each freshly observed session.
-    if (!state.attachedSessions.has(sid)) {
-      state.attachedSessions.set(sid, registerListener(sid, "watch"));
-    }
-    const pending = listPending(sid);
-    for (const req of pending) {
-      const existing = state.rows.find((r) => r.request.id === req.id);
-      newRows.push({
-        request: req,
-        observedAt: existing?.observedAt ?? Date.now(),
-      });
-      seenRowIds.add(req.id);
-    }
-  }
-  state.rows = newRows.sort((a, b) => a.observedAt - b.observedAt);
-  state.listenerCount = state.attachedSessions.size;
-  if (state.selectedIndex >= state.rows.length) {
-    state.selectedIndex = Math.max(0, state.rows.length - 1);
-  }
+    opts.sessionFilter === undefined
+      ? listSessions({ ...root, ...children }).map((s) => s.sessionId)
+      : [opts.sessionFilter];
+  const seen = new Map(previous.map((row) => [row.request.id, row.observedAt]));
+  return sessions
+    .flatMap((sessionId) => {
+      if (!attached.has(sessionId)) {
+        attached.set(sessionId, registerListener(sessionId, "watch", root));
+      }
+      return listPending(sessionId, root);
+    })
+    .map((request) => ({ request, observedAt: seen.get(request.id) ?? Date.now() }))
+    .sort((a, b) => a.observedAt - b.observedAt);
 }
 
-function commit(state: MutableState, action: DecideAction, reason: string): void {
-  const row = state.rows[state.selectedIndex];
-  if (row === undefined) {
-    return;
-  }
-  if (action === "escalate-up") {
-    // biome-ignore lint/complexity/noVoid: fire-and-forget escalate-up; status updates asynchronously via the .then handler.
-    void forwardUp(row.request.sessionId, row.request.id).then((result) => {
-      state.statusMessage = {
-        text: `escalate-up ${row.request.id} → ${result.kind}${result.parentSessionId === undefined ? "" : ` (parent ${result.parentSessionId})`}`,
-        level: result.kind === "missing-pending" ? "error" : "ok",
-      };
-    });
-    state.statusMessage = {
-      text: `escalate-up ${row.request.id} forwarding…`,
-      level: "info",
-    };
-    return;
-  }
-  const ok = submitDecision(
-    row.request.sessionId,
-    row.request.id,
-    action,
-    reason === "" ? undefined : reason,
-    {
-      by: `tui:pid${String(process.pid)}`,
-    },
-  );
-  state.statusMessage = ok
-    ? { text: `${action} ${row.request.id}`, level: "ok" }
-    : { text: `${row.request.id} already decided (first-writer-wins)`, level: "warn" };
-}
-
+/** Runs `watch` until the person quits. Listener markers are released at the end. */
 export async function runWatchTui(opts: RunWatchTuiOptions = {}): Promise<void> {
-  const state: MutableState = {
-    rows: [],
-    selectedIndex: 0,
-    mode: { kind: "list" },
-    listenerCount: 0,
-    statusMessage: undefined,
-    attachedSessions: new Map(),
+  const root = opts.root === undefined ? {} : { root: opts.root };
+  const attached = new Map<string, () => void>();
+  let rows: PendingRow[] = [];
+  let at = 0;
+  let mode: WatchMode = { kind: "list" };
+  let help = false;
+  let status: WatchView["status"];
+
+  const refresh = (): void => {
+    rows = readRows(opts, attached, rows);
+    at = Math.min(at, Math.max(0, rows.length - 1));
   };
 
-  if (opts.sessionFilter !== undefined) {
-    state.attachedSessions.set(opts.sessionFilter, registerListener(opts.sessionFilter, "watch"));
-  }
+  const prompt = new WatchPrompt(
+    {
+      ...(opts.input === undefined ? {} : { input: opts.input }),
+      ...(opts.output === undefined ? {} : { output: opts.output }),
+      render() {
+        const view = {
+          rows,
+          at,
+          mode,
+          listeners: attached.size,
+          help,
+          ...(status ? { status } : {}),
+        };
+        const width = opts.output === undefined ? getColumns(process.stdout) : FALLBACK_WIDTH;
+        opts.onFrame?.(watchFrame(view, false, width, Date.now()));
+        return watchFrame(view, true, width, Date.now());
+      },
+    },
+    false,
+  );
 
-  const stdout = process.stdout;
-  const stdin = process.stdin;
-
-  const cleanup = (): void => {
-    for (const fn of state.attachedSessions.values()) {
-      fn();
+  const decide = (action: DecideAction, reason: string): void => {
+    const row = rows[at];
+    if (row === undefined) {
+      return;
     }
-    state.attachedSessions.clear();
-    stdout.write(`${SHOW_CURSOR}${ALT_BUFFER_OFF}`);
-    if (stdin.isTTY) {
-      stdin.setRawMode(false);
+    const { sessionId, id } = row.request;
+    if (action === "escalate-up") {
+      status = { text: `escalating ${id}`, role: "muted" };
+      forwardUp(sessionId, id, root).then(
+        (result) => {
+          const missing = result.kind === "missing-pending";
+          status = { text: `escalate ${id}: ${result.kind}`, role: missing ? "danger" : "good" };
+          prompt.redraw();
+        },
+        (err: unknown) => {
+          status = { text: `escalate ${id} failed: ${String(err)}`, role: "danger" };
+          prompt.redraw();
+        },
+      );
+      return;
     }
-    stdin.removeListener("data", onData);
+    const first = submitDecision(sessionId, id, action, reason === "" ? undefined : reason, {
+      ...root,
+      by: `tui:pid${String(process.pid)}`,
+    });
+    status = first
+      ? { text: `${action} ${id}`, role: ACTION_ROLE[action] }
+      : { text: `${id} was already decided`, role: "warn" };
+    refresh();
   };
 
-  const render = (): void => {
-    refreshRows(state, opts);
-    // eslint-disable-next-line @typescript-eslint/no-unnecessary-condition -- Node's WriteStream.columns types as `number` but is actually undefined on non-TTY stdout (e.g. piped output); the FALLBACK_TERM_WIDTH is load-bearing at runtime.
-    const width = stdout.columns ?? FALLBACK_TERM_WIDTH;
-    const frame = renderTui(toReadonly(state), width, Date.now());
-    stdout.write(`${CLEAR_SCREEN}${frame}`);
-  };
-
-  const onData = (buf: Buffer): void => {
-    const data = buf.toString("utf8");
-    if (state.mode.kind === "list") {
-      handleListKey(state, data);
-    } else {
-      handlePromptKey(state, data);
+  prompt.on("cursor", (action) => {
+    if (mode.kind !== "list") {
+      return;
     }
-    render();
-    if (state.mode.kind === "list" && state.statusMessage?.level === "ok") {
-      // Auto-clear the status after the next render so it acts like a flash.
-      setTimeout(() => {
-        if (state.mode.kind === "list") {
-          state.statusMessage = undefined;
-          render();
-        }
-      }, STATUS_REFRESH_MS);
-    }
-  };
-
-  process.on("SIGINT", () => {
-    cleanup();
-    process.exit(0);
+    at = action === "up" ? Math.max(0, at - 1) : at;
+    at = action === "down" ? Math.min(Math.max(0, rows.length - 1), at + 1) : at;
   });
-  process.on("SIGTERM", () => {
-    cleanup();
-    process.exit(0);
+
+  prompt.on("key", (char, key) => {
+    if (mode.kind === "list") {
+      const action = ACTIONS[char ?? ""];
+      help = char === "?" ? !help : help;
+      if (action !== undefined && rows.length > 0) {
+        mode = { kind: "reason", action, text: "" };
+        status = undefined;
+      }
+      return;
+    }
+    const typed = typeReason(mode, char, key);
+    prompt.stay = typed.stay;
+    if (typed.confirm) {
+      decide(mode.action, mode.text);
+    }
+    mode = typed.confirm ? { kind: "list" } : typed.mode;
   });
 
-  if (stdin.isTTY) {
-    stdin.setRawMode(true);
+  refresh();
+  const timer = setInterval(() => {
+    refresh();
+    prompt.redraw();
+  }, opts.pollMs ?? DEFAULT_POLL_MS);
+  try {
+    await prompt.prompt();
+  } finally {
+    clearInterval(timer);
+    for (const release of attached.values()) {
+      release();
+    }
   }
-  stdin.resume();
-  stdin.on("data", onData);
-  stdout.write(`${ALT_BUFFER_ON}${HIDE_CURSOR}`);
-
-  const pollMs = opts.pollMs ?? DEFAULT_POLL_MS;
-  const interval = setInterval(render, pollMs);
-  render();
-  // Run forever — exit via SIGINT/SIGTERM/cleanup above. The never-resolving
-  // Promise body is the mechanism; providing any resolution would defeat the
-  // run-forever semantics. Inline comment satisfies both linters.
-  await new Promise(() => {
-    /* intentionally never resolves */
-  });
-  clearInterval(interval);
-}
-
-function toReadonly(s: MutableState): TuiState {
-  const base = {
-    rows: s.rows,
-    selectedIndex: s.selectedIndex,
-    mode: s.mode,
-    listenerCount: s.listenerCount,
-  };
-  return s.statusMessage === undefined ? base : { ...base, statusMessage: s.statusMessage };
-}
-
-function handleListKey(state: MutableState, data: string): void {
-  // Quit
-  if (data === "q" || data === "\x03") {
-    process.kill(process.pid, "SIGINT");
-    return;
-  }
-  // Navigation
-  if (data === "j" || data === "\x1b[B") {
-    state.selectedIndex = Math.min(state.rows.length - 1, state.selectedIndex + 1);
-    return;
-  }
-  if (data === "k" || data === "\x1b[A") {
-    state.selectedIndex = Math.max(0, state.selectedIndex - 1);
-    return;
-  }
-  // Decision modes
-  if (state.rows.length === 0) {
-    return;
-  }
-  if (data === "a") {
-    state.mode = { kind: "prompt", action: "allow", reasonBuffer: "" };
-    state.statusMessage = undefined;
-    return;
-  }
-  if (data === "d") {
-    state.mode = { kind: "prompt", action: "deny", reasonBuffer: "" };
-    state.statusMessage = undefined;
-    return;
-  }
-  if (data === "e") {
-    state.mode = { kind: "prompt", action: "escalate-up", reasonBuffer: "" };
-    state.statusMessage = undefined;
-    return;
-  }
-}
-
-function handlePromptKey(state: MutableState, data: string): void {
-  if (state.mode.kind !== "prompt") {
-    return;
-  }
-  // Esc → cancel
-  if (data === "\x1b") {
-    state.mode = { kind: "list" };
-    return;
-  }
-  // Enter → submit
-  if (data === "\r" || data === "\n") {
-    const action = state.mode.action;
-    const reason = state.mode.reasonBuffer;
-    state.mode = { kind: "list" };
-    commit(state, action, reason);
-    return;
-  }
-  // Backspace
-  if (data === "\x7f" || data === "\b") {
-    state.mode = {
-      kind: "prompt",
-      action: state.mode.action,
-      reasonBuffer: state.mode.reasonBuffer.slice(0, -1),
-    };
-    return;
-  }
-  // Ignore other control sequences
-  if (data.charCodeAt(0) < ASCII_CTRL_THRESHOLD) {
-    return;
-  }
-  state.mode = {
-    kind: "prompt",
-    action: state.mode.action,
-    reasonBuffer: state.mode.reasonBuffer + data,
-  };
 }
