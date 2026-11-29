@@ -49,6 +49,7 @@ function dynamicLoadAndDispatch(
   entrypoints: readonly string[],
   dispatch: string,
   dispatchOnLoadError: string,
+  noAnswer: string,
 ): string {
   return [
     "const load = (path) => async (mod) => {",
@@ -68,9 +69,17 @@ function dynamicLoadAndDispatch(
     "  settled = true;",
     `  return ${dispatchOnLoadError};`,
     "};",
+    // Every way to end without an answer is a deny. The adapter ends the
+    // process itself once it has written one, so an event loop that runs dry
+    // (an init or a rule whose promise never settles), an uncaught exception
+    // and an unhandled rejection all mean nobody answered: exit 0 with an
+    // empty stdout would be an allow, and exit 1 does not block either.
+    `const noAnswer = (err) => ${noAnswer};`,
     'process.once("beforeExit", () => {',
-    '  if (!settled) fail(new Error("the entrypoint never finished loading"));',
+    '  noAnswer(new Error(settled ? "the guard ended without an answer" : "the entrypoint never finished loading"));',
     "});",
+    'process.on("uncaughtException", noAnswer);',
+    'process.on("unhandledRejection", noAnswer);',
     // The same failure when something the init started (a timer, a socket)
     // keeps the event loop alive: without this the guard would hang.
     "setTimeout(() => {",
@@ -106,6 +115,7 @@ const ADAPTER_WIRING: Readonly<Record<AdapterName, AdapterWiring>> = {
           entrypoints,
           "runShell(modules, { security });",
           "runShell([], { security, startupError: err })",
+          "runShell([], { security, startupError: err })",
         ),
       ].join("\n"),
   },
@@ -120,6 +130,7 @@ const ADAPTER_WIRING: Readonly<Record<AdapterName, AdapterWiring>> = {
           entrypoints,
           "run(modules, claudeCodeAdapter, { security });",
           "run([], claudeCodeAdapter, { security, startupError: err })",
+          "claudeCodeAdapter.handleError(err)",
         ),
       ].join("\n"),
   },

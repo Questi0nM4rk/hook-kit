@@ -13,7 +13,6 @@ import {
   type ResolveFlagsOptions,
   type ShellFile,
   scriptToParse,
-  unwrapCall,
   unwrapDeep,
   unwrapDeepParsed,
   WasmLoadError,
@@ -868,7 +867,10 @@ async function hiddenScripts(
     for (const clause of last === undefined ? [] : findExecCalls(last)) {
       // shell-ast marks a clause opaque when `{}` stands where a command or a
       // script is read; the source text alone would look like a literal
-      const opaque = unwrapCall(clause.call, shellAstOpts)?.kind === "wrapped-opaque";
+      // (`-exec {} \\;`, `-exec env sh -c '… {}' \\;`), in any wrapper layer
+      const opaque = unwrapDeep(clause.call, shellAstOpts).some(
+        (layer) => layer.kind === "wrapped-opaque",
+      );
       out.push({
         what: "a find -exec clause",
         script: opaque ? null : sourceOf(command, clause.call.args),

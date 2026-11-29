@@ -265,14 +265,16 @@ describe("one guard binary from two rule files", () => {
     }
 
     test("a stdout pipe that is full when the guard answers still gets the deny", async () => {
-      // 64 KiB of filler fills the pipe, then the guard inherits it as stdout
-      // while nobody reads yet. An answer written without waiting for the pipe
-      // was dropped at exit: exit 0, no JSON, which Claude Code reads as allow.
+      // 64 KiB of filler fills the pipe, then the guard runs with it as stdout
+      // while nobody reads. The reader starts only after the guard has had
+      // far longer than it needs to decide, so the answer meets a full pipe.
+      // An answer written without waiting for the pipe was dropped at exit:
+      // exit 0, no JSON, which Claude Code reads as allow.
       const out = await sh(
-        '(head -c 65536 /dev/zero; exec "$GUARD" < "$EVENT") | (sleep 0.3; cat)',
+        '(head -c 65536 /dev/zero; "$GUARD" < "$EVENT"; echo "guard exit=$?" >&2) | (sleep 1.5; cat)',
       );
-      const answer = out.stdout.replaceAll("\u0000", "");
-      expect(JSON.parse(answer)).toMatchObject({
+      expect(out.stderr).toContain("guard exit=0");
+      expect(JSON.parse(out.stdout.replaceAll("\u0000", ""))).toMatchObject({
         hookSpecificOutput: { permissionDecision: "deny" },
       });
     });
@@ -330,6 +332,37 @@ describe("a rule file that fails to load denies", () => {
       const out = await verdictOf("export default async () => { throw undefined; };");
       expect(out.exit).toBe(2);
       expect(out.stderr).toContain("the entrypoint failed without an error");
+    },
+    BUILD_TIMEOUT_MS,
+  );
+
+  test(
+    "a rule whose answer never comes",
+    async () => {
+      const out = await verdictOf(`
+        import { createModule, custom } from "@questi0nm4rk/hook-kit";
+        export default [
+          createModule({ id: "m", name: "m", events: ["PreToolUse"] }, [
+            custom("never", () => new Promise(() => {})),
+          ]),
+        ];
+      `);
+      expect(out.exit).toBe(2);
+      expect(out.stdout).toBe("");
+      expect(out.stderr).toContain("the guard ended without an answer");
+    },
+    BUILD_TIMEOUT_MS,
+  );
+
+  test(
+    "a rule file that leaves a rejected promise behind",
+    async () => {
+      const out = await verdictOf(`
+        Promise.reject(new Error("stray rejection"));
+        export default [];
+      `);
+      expect(out.exit).toBe(2);
+      expect(out.stderr).toContain("stray rejection");
     },
     BUILD_TIMEOUT_MS,
   );

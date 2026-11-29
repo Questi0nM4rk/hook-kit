@@ -20,5 +20,11 @@ export interface ProtocolAdapter {
   /** `policy` is the resolved `SecurityOptions.onInternalError`; `deny` when
    *  omitted. Implementations fail closed unless the policy says otherwise.
    *  @experimental @since 0.9.0 */
-  handleError(error: unknown, policy?: EscalationDecision): Promise<void> | void;
+  handleError(
+    error: unknown,
+    policy?: EscalationDecision,
+    /** The event being judged, when it was read: an adapter needs it to
+     *  answer in that event's shape. */
+    event?: HookEvent,
+  ): Promise<void> | void;
 }

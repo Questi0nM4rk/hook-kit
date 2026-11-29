@@ -2,7 +2,12 @@ import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { chmodSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { decideCcOutput, parseHookInput, resolveCcOutput } from "../../src/adapters/claude-code.js";
+import {
+  ccErrorOutput,
+  decideCcOutput,
+  parseHookInput,
+  resolveCcOutput,
+} from "../../src/adapters/claude-code.js";
 import type { Annotation, EvaluationOutcome, HookEvent, Terminal } from "../../src/core/types.js";
 import { parseCcStdout } from "../_helpers.js";
 
@@ -374,5 +379,17 @@ describe("parseHookInput", () => {
 
   test("throws on missing required fields", () => {
     expect(() => parseHookInput(JSON.stringify({ session_id: "x" }))).toThrow();
+  });
+});
+
+describe("ccErrorOutput — an internal error under the ask policy", () => {
+  test("asks on PreToolUse, and denies on an event that cannot ask", () => {
+    const error = new Error("rule bug");
+    expect(ccErrorOutput(error, "ask", "PreToolUse").stdout).toContain(
+      '"permissionDecision":"ask"',
+    );
+    const stop = ccErrorOutput(error, "ask", "Stop");
+    expect({ exitCode: stop.exitCode, stdout: stop.stdout }).toEqual({ exitCode: 2, stdout: "" });
+    expect(stop.stderr).toContain("rule bug");
   });
 });

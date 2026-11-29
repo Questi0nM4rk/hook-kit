@@ -57,10 +57,11 @@ export async function run(
   // doesn't pay cold-init in its hot path. On infra failure, write a typed
   // error line directly to stderr — there's no EvaluationOutcome to attach
   // an annotation to yet, but the failure must remain visible.
+  let engineDown: ShellAstParseError | undefined;
   await preloadWasm().catch((err: unknown) => {
     if (err instanceof WasmLoadError || err instanceof WasmRuntimeError) {
-      const wrapped = new ShellAstParseError("(preload)", err);
-      process.stderr.write(formatErrorLine(wrapped));
+      engineDown = new ShellAstParseError("(preload)", err);
+      process.stderr.write(formatErrorLine(engineDown));
     }
   });
 
@@ -72,7 +73,7 @@ export async function run(
   // Every internal failure ends here: log it, then let the adapter render it.
   const failInternal = async (err: HookKitError, event: HookEvent): Promise<void> => {
     withInternalFailure({ terminal: null, annotations: [] }, event, err, decisionLog.opts);
-    await adapter.handleError(err, policy);
+    await adapter.handleError(err, policy, event);
   };
 
   let event: HookEvent;
@@ -89,6 +90,15 @@ export async function run(
   }
   if (startupError !== undefined) {
     await failInternal(toHookKitError(startupError, "load entrypoint"), event);
+    return;
+  }
+
+  // A shell parser that did not load can inspect nothing. Under `deny-all`
+  // that denies every event, not only the Bash ones that would notice.
+  const security = decisionLog.opts.security ?? STRICT_BUT_ASKS;
+  if (engineDown !== undefined && security.onEngineUnavailable === "deny-all") {
+    withInternalFailure({ terminal: null, annotations: [] }, event, engineDown, decisionLog.opts);
+    await adapter.handleError(engineDown, "deny", event);
     return;
   }
 

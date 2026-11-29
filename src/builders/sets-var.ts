@@ -33,6 +33,8 @@ const DECLARATIONS: ReadonlySet<string> = new Set([
 ]);
 /** Builtins that give a variable a value without an assignment. */
 const SETTERS: ReadonlySet<string> = new Set(["read", "mapfile", "readarray", "getopts", "let"]);
+/** Shells whose own `-a` flag turns allexport on for the script they run. */
+const SHELLS: ReadonlySet<string> = new Set(["bash", "sh", "zsh", "dash", "ksh"]);
 /** Options by which a launcher hands a variable to what it starts
  *  (`docker run -e X=1`, `systemd-run -E X=1`, `--env=X=1`, `--setenv X=1`). */
 const ENV_OPTION = /^(?:-e|-E|--env|--setenv)$/;
@@ -48,6 +50,8 @@ const TEXT_TOOLS: ReadonlySet<string> = new Set([
   "echo",
   "printf",
 ]);
+/** Declaration flags that only show something: `-p` a variable, `-f`/`-F` a function. */
+const SHOWS = /[pfF]/;
 
 /** What a word is as far as the source says: its text up to the first part
  *  that is not a literal, and whether the whole word is that text. */
@@ -70,22 +74,32 @@ function textOf(word: Word): Text {
   return { prefix, whole: true };
 }
 
-/** A declaration word that is not a literal could still name the variable,
- *  unless the text before its dynamic part already names another one. */
+/** A word that is not a literal could still name the variable, unless the
+ *  text before its dynamic part already names another one. */
 function couldName(text: Text): boolean {
   return !(text.whole || text.prefix.includes("="));
 }
 
-/** `set -a`, `set -eua`, `set -o allexport`: every later assignment is
- *  exported. Words after `--` are positional parameters, not options. */
-function turnsAllexportOn(words: readonly Text[]): boolean {
+/** The words of a call that are its options: those before a lone `--`. */
+function optionsOf(words: readonly Text[]): readonly Text[] {
   const end = words.findIndex((word) => word.prefix === "--");
-  const options = end === -1 ? words : words.slice(0, end);
-  return options.some(
-    (word, i) =>
-      /^-[a-zA-Z]*a/.test(word.prefix) ||
-      (word.prefix === "allexport" && options[i - 1]?.prefix === "-o"),
-  );
+  return end === -1 ? words : words.slice(0, end);
+}
+
+/** What a `set` call does to allexport: `-a`, `-eua`, `-o allexport` turn it
+ *  on, `+a`, `+o allexport` turn it off. Undefined when it does neither. */
+function allexportAfter(words: readonly Text[]): boolean | undefined {
+  let state: boolean | undefined;
+  const options = optionsOf(words);
+  options.forEach((word, i) => {
+    const named = word.prefix === "allexport" ? options[i - 1]?.prefix : undefined;
+    if (/^-[a-zA-Z]*a/.test(word.prefix) || named === "-o") {
+      state = true;
+    } else if (/^\+[a-zA-Z]*a/.test(word.prefix) || named === "+o") {
+      state = false;
+    }
+  });
+  return state;
 }
 
 /** The flag letters of a declaration (`-gx` → g, x). */
@@ -100,35 +114,34 @@ function flagsOf(words: readonly Text[]): string {
 class Scan {
   sets = false;
   unsure = false;
-  /** allexport is turned on somewhere in the script */
-  allexport = false;
-  /** `read X`, `for X in …`, `${X:=…}`: a value without an assignment, which
-   *  reaches a command only when allexport is on */
-  quietlySet = false;
-  /** the script reads a file as shell text (`source f`, `. f`), which may
-   *  assign anything */
-  sources = false;
+  /** where allexport is switched, in source order */
+  readonly switches: { readonly at: number; readonly on: boolean }[] = [];
+  /** where something assigns without an assignment node: `read X`, `for X`,
+   *  `${X:=…}` name the variable (`named`); arithmetic, a sourced file and an
+   *  inline script may assign it out of sight. Each reaches a command only
+   *  while allexport is on. */
+  readonly quiet: { readonly at: number; readonly named: boolean }[] = [];
 
   private readonly name: string;
-  private readonly assigned: string;
   private readonly shellAstOpts: EvalContext["shellAstOpts"];
 
   constructor(name: string, shellAstOpts: EvalContext["shellAstOpts"]) {
     this.name = name;
-    this.assigned = `${name}=`;
     this.shellAstOpts = shellAstOpts;
   }
 
+  /** `X=…` or `X+=…` at the start of a word. */
   private binds(text: Text): boolean {
-    return text.prefix.startsWith(this.assigned);
+    return text.prefix.startsWith(`${this.name}=`) || text.prefix.startsWith(`${this.name}+=`);
   }
 
   /** The words of a declaration after its name: `-x X`, `X=1`, `"$N=1"`.
-   *  `declare -p X` prints and `export -n X` un-exports: neither sets. A
-   *  nameref to the variable (`declare -n ref=X`) lets any later write set it. */
+   *  `declare -p X` and `declare -f X` print, `export -n X` un-exports: none
+   *  sets. A nameref to the variable (`declare -n ref=X`) lets any later
+   *  write set it. */
   declaration(variant: string, words: readonly Text[]): void {
     const flags = flagsOf(words);
-    const onlyReads = flags.includes("p") || (variant === "export" && flags.includes("n"));
+    const onlyReads = SHOWS.test(flags) || (variant === "export" && flags.includes("n"));
     const nameref = variant !== "export" && flags.includes("n");
     for (const word of words) {
       const names = word.whole && word.prefix === this.name && !onlyReads;
@@ -139,25 +152,40 @@ class Scan {
   }
 
   /** A call as the shell runs it, after any wrapper: `cmd` and its words. */
-  private command(cmd: string, words: readonly Text[]): void {
+  private command(cmd: string, words: readonly Text[], at: number): void {
     if (DECLARATIONS.has(cmd)) {
       this.declaration(cmd, words);
     }
-    this.allexport ||= cmd === "set" && turnsAllexportOn(words);
+    const on = cmd === "set" ? allexportAfter(words) : undefined;
+    if (on !== undefined) {
+      this.switches.push({ at, on });
+    }
     const named = words.some(
-      (word) => word.prefix === this.name || word.prefix.startsWith(`${this.name}[`),
+      (word) =>
+        word.prefix === this.name || word.prefix.startsWith(`${this.name}[`) || this.binds(word),
     );
     const printfInto = cmd === "printf" && words.some((word) => word.prefix === "-v");
-    this.quietlySet ||= named && (SETTERS.has(cmd) || printfInto);
-    this.sets ||= cmd === "let" && words.some((word) => this.binds(word));
-    if (!TEXT_TOOLS.has(cmd)) {
-      this.sets ||= words.some(
-        (word, i) =>
-          (this.binds(word) && ENV_OPTION.test(words[i - 1]?.prefix ?? "")) ||
-          (ENV_OPTION_ATTACHED.test(word.prefix) &&
-            this.binds({ ...word, prefix: word.prefix.replace(ENV_OPTION_ATTACHED, "") })),
-      );
+    if (named && (SETTERS.has(cmd) || printfInto)) {
+      this.quiet.push({ at, named: true });
     }
+    if (!TEXT_TOOLS.has(cmd)) {
+      this.launcherOptions(optionsOf(words));
+    }
+  }
+
+  /** `-e X=1`, `--env=X=1`, `-eX=1`; `-e "$SPEC"` cannot be read. */
+  private launcherOptions(options: readonly Text[]): void {
+    options.forEach((word, i) => {
+      const attached = ENV_OPTION_ATTACHED.test(word.prefix);
+      if (!(attached || ENV_OPTION.test(options[i - 1]?.prefix ?? ""))) {
+        return;
+      }
+      const value = attached
+        ? { ...word, prefix: word.prefix.replace(ENV_OPTION_ATTACHED, "") }
+        : word;
+      this.sets ||= this.binds(value);
+      this.unsure ||= couldName(value);
+    });
   }
 
   call(call: CallExprNode): void {
@@ -165,22 +193,50 @@ class Scan {
     if (unwrapped === null) {
       return;
     }
+    const at = call.pos.offset;
     const words = call.args.slice(1);
     if (unwrapped.kind === "plain") {
-      this.command(resolvedCmd(unwrapped) ?? "", words.map(textOf));
+      this.command(resolvedCmd(unwrapped) ?? "", words.map(textOf), at);
       return;
     }
-    this.sources ||= unwrapped.wrapper === "source" || unwrapped.wrapper === ".";
-    // A wrapper's own words can assign (`env X=1 cmd`, `sudo X=1 cmd`); the
-    // words after the command it runs are that command's arguments.
-    const inner = unwrapped.kind === "wrapped" ? unwrapped.innerRaw.args : [];
-    const innerAt = inner[0]?.pos.offset ?? Number.POSITIVE_INFINITY;
-    // `<=`: where the wrapper takes `X=1` itself for the command (`sudo X=1 cmd`)
-    this.sets ||= words.some((word) => word.pos.offset <= innerAt && this.binds(textOf(word)));
+    const wrapper = unwrapped.wrapper.split("/").pop() ?? "";
+    if (wrapper === "source" || wrapper === ".") {
+      // a file read as shell text: what it assigns is out of sight
+      this.quiet.push({ at, named: false });
+      return;
+    }
     if (unwrapped.kind === "wrapped") {
+      // A wrapper's own words can assign (`env X=1 cmd`, `sudo X=1 cmd`); the
+      // words after the command it runs are that command's arguments. `<=`:
+      // where the wrapper takes `X=1` itself for the command (`sudo X=1 cmd`).
+      const innerAt = unwrapped.innerRaw.args[0]?.pos.offset ?? Number.POSITIVE_INFINITY;
+      this.sets ||= words.some((word) => word.pos.offset <= innerAt && this.binds(textOf(word)));
       // the command a wrapper runs may be a wrapper again: `sudo env X=1 cmd`
       this.call(unwrapped.innerRaw);
+      return;
     }
+    // A script: the engine judges a literal one in its own frame, where an
+    // assignment is seen. Its words after the script are positional
+    // parameters. What this frame cannot hand on is allexport: with it on,
+    // here or by the shell's own `-a`, the script's quiet setters export.
+    if (unwrapped.kind === "wrapped-opaque") {
+      this.sets ||= words.some((word) => this.binds(textOf(word)));
+    }
+    const shellAllexport =
+      SHELLS.has(wrapper) && unwrapped.flags.some((f) => /^-[a-zA-Z]*a/.test(f));
+    if (shellAllexport) {
+      this.switches.push({ at, on: true });
+    }
+    this.quiet.push({ at: at + 1, named: false });
+    if (shellAllexport) {
+      this.switches.push({ at: at + 2, on: false });
+    }
+  }
+
+  /** Whether allexport is on where the node at `offset` runs. */
+  exportsAt(offset: number): boolean {
+    const before = this.switches.filter((s) => s.at < offset).sort((a, b) => a.at - b.at);
+    return before.at(-1)?.on === true;
   }
 }
 
@@ -192,10 +248,11 @@ class Scan {
  *   declaration (`export X`, `declare -x X`, `builtin export X=1`), a `X=…`
  *   word of a wrapper (`env X=1 cmd`, `sudo X=1 cmd`), an environment option
  *   of a launcher (`docker run -e X=1`), or a quiet setter (`read X`,
- *   `for X in`, `${X:=…}`, `printf -v X`) while allexport is on.
- * - `unsure`: a declaration whose word is not a literal (`export $N=1`), a
- *   nameref to the variable, or allexport together with arithmetic or a
- *   sourced file (`set -a; . ./env`).
+ *   `for X in`, `${X:=…}`, `printf -v X`, `let X=1`) while allexport is on.
+ * - `unsure`: a declaration or a launcher option whose word is not a literal
+ *   (`export $N=1`, `docker run -e "$SPEC"`), a nameref to the variable, or,
+ *   while allexport is on, arithmetic, a sourced file or an inline script
+ *   (`set -a; . ./env`, `bash -a -c '…'`).
  *
  * A quiet setter alone sets a shell variable no command inherits: it reaches
  * one only through `export` or allexport, and both are seen here. A file the
@@ -211,30 +268,34 @@ function findsVariable(ast: Ast, name: string, opts: EvalContext["shellAstOpts"]
       if (arg.name === null) {
         return value;
       }
+      const assigns = arg.append ? "+=" : "=";
       return arg.naked
         ? { prefix: arg.name.value, whole: true }
-        : { prefix: `${arg.name.value}=${value.prefix}`, whole: value.whole };
+        : { prefix: `${arg.name.value}${assigns}${value.prefix}`, whole: value.whole };
     });
     scan.declaration(decl.variant.value, words);
   }
   for (const call of findCalls(ast)) {
     scan.call(call);
   }
-  scan.quietlySet ||=
-    findAll(ast, "WordIter").some((loop) => loop.name.value === name) ||
-    findAll(ast, "ParamExp").some(
-      (exp) => exp.param?.value === name && exp.exp?.op.includes("=") === true,
-    );
-  if (scan.sets || (scan.allexport && scan.quietlySet)) {
+  for (const loop of findAll(ast, "WordIter")) {
+    scan.quiet.push({ at: loop.pos.offset, named: loop.name.value === name });
+  }
+  for (const exp of findAll(ast, "ParamExp")) {
+    if (exp.param?.value === name && exp.exp?.op.includes("=") === true) {
+      scan.quiet.push({ at: exp.pos.offset, named: true });
+    }
+  }
+  for (const type of ["ArithmCmd", "ArithmExp", "LetClause"] as const) {
+    for (const node of findAll(ast, type)) {
+      scan.quiet.push({ at: node.pos.offset, named: false });
+    }
+  }
+  const exported = scan.quiet.filter((q) => scan.exportsAt(q.at));
+  if (scan.sets || exported.some((q) => q.named)) {
     return "sets";
   }
-  const arithmetic =
-    findAll(ast, "ArithmCmd").length +
-    findAll(ast, "ArithmExp").length +
-    findAll(ast, "LetClause").length;
-  // With allexport on, what assigns out of sight exports too: arithmetic,
-  // and a sourced file. Without such a thing after it, `set -a` sets nothing.
-  return scan.unsure || (scan.allexport && (arithmetic > 0 || scan.sources)) ? "unsure" : "no";
+  return scan.unsure || exported.length > 0 ? "unsure" : "no";
 }
 
 /**

@@ -254,14 +254,20 @@ function denyOutput(reason: string, eventName: string): CcOutput {
  * event is unknown at this point, so the output never depends on it.
  * @experimental @since 0.9.0
  */
-export function ccErrorOutput(error: unknown, policy: EscalationDecision = "deny"): CcOutput {
+export function ccErrorOutput(
+  error: unknown,
+  policy: EscalationDecision = "deny",
+  eventName = "PreToolUse",
+): CcOutput {
   const err = toHookKitError(error, "claude-code adapter");
   const errorLine = formatErrorLine(err);
   const terminal = internalErrorTerminal(policy, [err]);
   if (terminal === null) {
     return { stdout: "", stderr: errorLine, exitCode: 0 };
   }
-  if (terminal.kind === "deny") {
+  // Only PreToolUse can ask the person: an ask on any other event, or on one
+  // that was never read, is a deny.
+  if (terminal.kind === "deny" || eventName !== "PreToolUse") {
     return { stdout: "", stderr: `${errorLine}${terminal.reason}\n`, exitCode: 2 };
   }
   return {
@@ -335,22 +341,36 @@ const STDOUT_FD = 1;
 const STDERR_FD = 2;
 const DENY_EXIT = 2;
 const RETRY_MS = 5;
+/** How long a full, non-blocking pipe may refuse the answer before the guard
+ *  gives up and denies by its exit code. */
+const WRITE_DEADLINE_MS = 10_000;
 
 /** Write all of `text` to a descriptor before returning. `process.stdout.write`
  *  is asynchronous on a pipe, and `process.exit` drops what it has not flushed:
  *  a deny JSON lost that way leaves exit 0 and an empty stdout, which Claude
  *  Code reads as allow. A synchronous write cannot be lost that way. A
- *  non-blocking pipe that is full answers EAGAIN: wait and write again. */
+ *  non-blocking pipe that is full answers EAGAIN, and a write may take
+ *  nothing: wait and write again, until the deadline. */
 function writeAll(fd: number, text: string): void {
   const bytes = Buffer.from(text, "utf8");
   const pause = new Int32Array(new SharedArrayBuffer(Int32Array.BYTES_PER_ELEMENT));
+  const deadline = Date.now() + WRITE_DEADLINE_MS;
   let at = 0;
   while (at < bytes.length) {
+    let written = 0;
     try {
-      at += writeSync(fd, bytes, at);
+      written = writeSync(fd, bytes, at);
     } catch (err) {
       if ((err as NodeJS.ErrnoException).code !== "EAGAIN") {
         throw err;
+      }
+    }
+    at += written;
+    if (written === 0) {
+      if (Date.now() > deadline) {
+        throw new Error(
+          `descriptor ${String(fd)} took no data for ${String(WRITE_DEADLINE_MS)} ms`,
+        );
       }
       Atomics.wait(pause, 0, 0, RETRY_MS);
     }
@@ -358,7 +378,8 @@ function writeAll(fd: number, text: string): void {
 }
 
 /** Hand the answer to the harness and end the process. An answer that cannot
- *  be written is never an allow: the exit code becomes a deny. */
+ *  be written is never an allow: the exit code becomes a deny. Nothing here
+ *  may throw past `process.exit`, so the exit code always stands. */
 function emit(out: CcOutput): never {
   let exitCode = out.exitCode;
   let stderr = out.stderr;
@@ -370,10 +391,9 @@ function emit(out: CcOutput): never {
   }
   try {
     writeAll(STDERR_FD, stderr);
-  } catch (err) {
-    // stderr is gone, so the reason reaches nobody. The exit code still
-    // decides, and a warning goes where the runtime can still put one.
-    process.emitWarning(`hook-kit: stderr could not be written (${String(err)})`);
+  } catch {
+    // stderr is gone, so the reason reaches nobody and there is no channel
+    // left to say so. The answer on stdout and the exit code still decide.
   }
   process.exit(exitCode);
 }
@@ -387,8 +407,8 @@ export const claudeCodeAdapter: ProtocolAdapter = {
   async writeOutput(outcome: EvaluationOutcome, event: HookEvent): Promise<void> {
     emit(await resolveCcOutput(outcome, event));
   },
-  handleError(error: unknown, policy?: EscalationDecision): void {
-    emit(ccErrorOutput(error, policy));
+  handleError(error: unknown, policy?: EscalationDecision, event?: HookEvent): void {
+    emit(ccErrorOutput(error, policy, event?.eventName));
   },
 };
 

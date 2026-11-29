@@ -154,12 +154,12 @@ describe("compiled cc-tools binary — internal errors", () => {
     expect(r.stderr).toContain("transcript_path");
   });
 
-  test("input without transcript_path: ask emits a native ask, allow exits 0", async () => {
+  test("input without transcript_path: ask denies (the event is unknown, so nobody can be asked), allow exits 0", async () => {
     const asked = await cc.runStdin(ccInput("echo ran", false), {
       [POLICY_ENV]: "ask",
     });
-    expect(asked.exit).toBe(0);
-    expect(parseCcStdout(asked.stdout).hookSpecificOutput.permissionDecision).toBe("ask");
+    expect({ exit: asked.exit, stdout: asked.stdout }).toEqual({ exit: 2, stdout: "" });
+    expect(asked.stderr).toContain("HookInputError");
 
     const allowed = await cc.runStdin(ccInput("echo ran", false), {
       [POLICY_ENV]: "allow",
