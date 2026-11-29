@@ -14,6 +14,7 @@ import {
   type ShellFile,
   scriptToParse,
   unwrapCall,
+  unwrapDeep,
   unwrapDeepParsed,
   WasmLoadError,
   WasmRuntimeError,
@@ -726,7 +727,18 @@ async function evaluateInternal(
       // stdin, a `find -exec` clause, the body of an alias. A literal one is
       // judged like an inline script; one that is not a literal escalates.
       const command = typeof event.toolInput.command === "string" ? event.toolInput.command : "";
-      for (const hidden of await hiddenScripts(ast, command, ctx.shellAstOpts)) {
+      let hiddenFound: Awaited<ReturnType<typeof hiddenScripts>> = [];
+      try {
+        hiddenFound = await hiddenScripts(ast, command, ctx.shellAstOpts);
+      } catch (cause) {
+        // A throw while looking (shell-ast, or a consumer's resolver) is an
+        // internal error: named, and decided by onInternalError below.
+        const err = new ShellAstParseError(command, cause);
+        annotations.push(errorAnnotation(err));
+        internalErrors.push(err);
+        notifyEngineError("shell-ast", err);
+      }
+      for (const hidden of hiddenFound) {
         if (hidden.script === null) {
           const esc = escalate(
             ctx.security.uncertaintyDecision,
@@ -812,7 +824,8 @@ async function evaluateInternal(
   return finish(terminal, annotations);
 }
 
-/** The source text between the first and the last of `nodes`. */
+/** The source text between the first and the last of `nodes`. shell-ast
+ *  counts offsets in UTF-8 bytes, so the text is cut as bytes. */
 function sourceOf(
   command: string,
   nodes: readonly { readonly pos: { offset: number }; readonly end: { offset: number } }[],
@@ -821,7 +834,7 @@ function sourceOf(
   const last = nodes.at(-1);
   return first === undefined || last === undefined
     ? ""
-    : command.slice(first.pos.offset, last.end.offset);
+    : Buffer.from(command, "utf8").subarray(first.pos.offset, last.end.offset).toString("utf8");
 }
 
 /**
@@ -829,7 +842,8 @@ function sourceOf(
  * a script a shell reads from stdin (`bash <<< '…'`, `echo … | sh`, a
  * here-document), each `-exec` clause of a `find`, and the body of an alias
  * defined earlier in the same script. `script` is the text to judge, or null
- * when it is not a literal in the source (`cat f | bash`, `alias r=$X`).
+ * when it is not a literal in the source (`cat f | bash`, `alias r=$X`, a
+ * find clause whose command is the file found: `-exec {} \;`).
  */
 async function hiddenScripts(
   ast: ShellFile,
@@ -849,9 +863,16 @@ async function hiddenScripts(
     });
   }
   for (const call of findCalls(ast)) {
-    const unwrapped = unwrapCall(call, shellAstOpts);
-    for (const clause of unwrapped === null ? [] : findExecCalls(unwrapped)) {
-      out.push({ what: "a find -exec clause", script: sourceOf(command, clause.call.args) });
+    // the last layer of the wrapper chain is the call that runs: `sudo nice find …`
+    const last = unwrapDeep(call, shellAstOpts).at(-1);
+    for (const clause of last === undefined ? [] : findExecCalls(last)) {
+      // shell-ast marks a clause opaque when `{}` stands where a command or a
+      // script is read; the source text alone would look like a literal
+      const opaque = unwrapCall(clause.call, shellAstOpts)?.kind === "wrapped-opaque";
+      out.push({
+        what: "a find -exec clause",
+        script: opaque ? null : sourceOf(command, clause.call.args),
+      });
     }
   }
   return out;

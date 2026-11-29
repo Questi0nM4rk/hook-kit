@@ -3,6 +3,7 @@
 // Claude Code protocol adapter
 // See docs/SPEC.md § Protocol Adapters for the CC mapping table
 
+import { writeSync } from "node:fs";
 import { z } from "zod";
 import {
   type ErrorAnnotation,
@@ -330,6 +331,53 @@ async function readAllStdin(): Promise<string> {
   return Buffer.concat(chunks).toString("utf8");
 }
 
+const STDOUT_FD = 1;
+const STDERR_FD = 2;
+const DENY_EXIT = 2;
+const RETRY_MS = 5;
+
+/** Write all of `text` to a descriptor before returning. `process.stdout.write`
+ *  is asynchronous on a pipe, and `process.exit` drops what it has not flushed:
+ *  a deny JSON lost that way leaves exit 0 and an empty stdout, which Claude
+ *  Code reads as allow. A synchronous write cannot be lost that way. A
+ *  non-blocking pipe that is full answers EAGAIN: wait and write again. */
+function writeAll(fd: number, text: string): void {
+  const bytes = Buffer.from(text, "utf8");
+  const pause = new Int32Array(new SharedArrayBuffer(Int32Array.BYTES_PER_ELEMENT));
+  let at = 0;
+  while (at < bytes.length) {
+    try {
+      at += writeSync(fd, bytes, at);
+    } catch (err) {
+      if ((err as NodeJS.ErrnoException).code !== "EAGAIN") {
+        throw err;
+      }
+      Atomics.wait(pause, 0, 0, RETRY_MS);
+    }
+  }
+}
+
+/** Hand the answer to the harness and end the process. An answer that cannot
+ *  be written is never an allow: the exit code becomes a deny. */
+function emit(out: CcOutput): never {
+  let exitCode = out.exitCode;
+  let stderr = out.stderr;
+  try {
+    writeAll(STDOUT_FD, out.stdout);
+  } catch (err) {
+    exitCode = DENY_EXIT;
+    stderr += `[hook-kit] denied: the answer could not be written (${String(err)})\n`;
+  }
+  try {
+    writeAll(STDERR_FD, stderr);
+  } catch (err) {
+    // stderr is gone, so the reason reaches nobody. The exit code still
+    // decides, and a warning goes where the runtime can still put one.
+    process.emitWarning(`hook-kit: stderr could not be written (${String(err)})`);
+  }
+  process.exit(exitCode);
+}
+
 /** @stable @since 1.0.0 */
 export const claudeCodeAdapter: ProtocolAdapter = {
   async readInput(): Promise<HookEvent> {
@@ -337,22 +385,10 @@ export const claudeCodeAdapter: ProtocolAdapter = {
     return parseHookInput(raw);
   },
   async writeOutput(outcome: EvaluationOutcome, event: HookEvent): Promise<void> {
-    const out = await resolveCcOutput(outcome, event);
-    if (out.stdout !== "") {
-      process.stdout.write(out.stdout);
-    }
-    if (out.stderr !== "") {
-      process.stderr.write(out.stderr);
-    }
-    process.exit(out.exitCode);
+    emit(await resolveCcOutput(outcome, event));
   },
   handleError(error: unknown, policy?: EscalationDecision): void {
-    const out = ccErrorOutput(error, policy);
-    if (out.stdout !== "") {
-      process.stdout.write(out.stdout);
-    }
-    process.stderr.write(out.stderr);
-    process.exit(out.exitCode);
+    emit(ccErrorOutput(error, policy));
   },
 };
 

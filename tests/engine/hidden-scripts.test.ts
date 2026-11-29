@@ -9,6 +9,9 @@ import { STRICT_DENY } from "../../src/core/security.js";
 import { runModule } from "../../src/engine/index.js";
 import { moduleWith } from "../_helpers.js";
 
+/** find's own terminator for an -exec clause, as it is typed in a shell. */
+const END = String.raw`\;`;
+
 /** "pass", or the kind and reason of the terminal. */
 async function verdicts(
   rules: Parameters<typeof moduleWith>[0],
@@ -38,41 +41,75 @@ describe("hidden scripts", () => {
       "bash <<< 'rm -rf /tmp/x'": rm,
       "echo 'rm -rf /tmp/x' | sh": rm,
       "sh <<EOF\nrm -rf /tmp/x\nEOF": rm,
-      "find . -name '*.tmp' -exec rm {} ;": rm,
+      [`find . -name '*.tmp' -exec rm {} ${END}`]: rm,
       "sudo find . -name x -exec rm -f {} +": rm,
+      [`sudo nice find . -name x -exec rm {} ${END}`]: rm,
+      [`find . -exec ls {} ${END} -exec rm {} ${END}`]: rm,
       "alias r='rm -rf'\nr /tmp/x": rm,
       "echo 'ls /tmp' | sh": "pass",
-      "find . -name '*.tmp' -exec ls {} ;": "pass",
+      [`find . -name '*.tmp' -exec ls {} ${END}`]: "pass",
       "alias l='ls -la'\nl /tmp": "pass",
       "git log | head": "pass",
+      "echo hi | cat": "pass",
+      "cat f | wc -l": "pass",
+    };
+    expect(await verdicts(rules, Object.keys(cases))).toEqual(cases);
+  });
+
+  test("text before a hidden command may hold any character", async () => {
+    // shell-ast counts offsets in bytes; `é` is two of them
+    const cases = {
+      [`echo café; find . -exec printf %s {} ${END}`]: "pass",
+      [`echo café; find . -exec rm {} ${END}`]: rm,
+      "echo café\nalias p='printf %s'\np 'hi'": "pass",
     };
     expect(await verdicts(rules, Object.keys(cases))).toEqual(cases);
   });
 
   test("a script that is not written in the command asks, and denies under STRICT_DENY", async () => {
-    const commands = ["cat script.sh | bash", "bash < script.sh"];
-    expect(await verdicts(rules, commands)).toEqual({
-      "cat script.sh | bash": `ask: ${unread}`,
-      "bash < script.sh": `ask: ${unread}`,
+    const found = "a find -exec clause is not a literal — cannot inspect";
+    const cases = {
+      "cat script.sh | bash": unread,
+      "bash < script.sh": unread,
+      // the file found is the command, or part of a script
+      [`find . -exec {} ${END}`]: found,
+      [`find . -exec sh -c 'rm {}' ${END}`]: found,
+    };
+    const asks = Object.fromEntries(Object.entries(cases).map(([c, r]) => [c, `ask: ${r}`]));
+    const denies = Object.fromEntries(Object.entries(cases).map(([c, r]) => [c, `deny: ${r}`]));
+    expect(await verdicts(rules, Object.keys(cases))).toEqual(asks);
+    expect(await verdicts(rules, Object.keys(cases), STRICT_DENY)).toEqual(denies);
+  });
+
+  test("a resolver that throws while looking is an internal error, not a crash", async () => {
+    const out = await runModule({
+      module: moduleWith(rules),
+      command: "echo hi | cat",
+      shellAstOpts: {
+        get globalFlags(): never {
+          throw new Error("resolver bug");
+        },
+      },
     });
-    expect(await verdicts(rules, commands, STRICT_DENY)).toEqual({
-      "cat script.sh | bash": `deny: ${unread}`,
-      "bash < script.sh": `deny: ${unread}`,
-    });
+    expect(out.terminal?.kind).toBe("deny");
+    expect(out.terminal?.reason).toContain("ShellAstParseError");
   });
 });
 
 describe("setsVar", () => {
   const rules = [setsVar("X").deny("sets X")];
   const sets = "deny: sets X";
-  const unsure = "ask: cannot verify that X is not set (a dynamic declaration, or allexport)";
+  const unsure =
+    "ask: cannot verify that X is not set (a dynamic declaration, a nameref or allexport)";
 
   test("every spelling that puts the variable into a command's environment", async () => {
     const cases = {
       "X=1 git commit": sets,
       "X=1": sets,
       "X+=1": sets,
+      "X=$Y git commit": sets,
       "env X=1 git commit": sets,
+      'env "X=$Y" git commit': sets,
       "sudo /usr/bin/env -u Y X=1 git commit": sets,
       "sudo X=1 git commit": sets,
       "xargs env X=1 git commit": sets,
@@ -80,13 +117,23 @@ describe("setsVar", () => {
       "export X": sets,
       'export "X=1"': sets,
       "declare -x X": sets,
+      "declare -gx X=1": sets,
       "typeset X=1": sets,
       "readonly X=1": sets,
       "local X=1": sets,
+      "builtin export X=1": sets,
+      "command declare -x X": sets,
+      "docker run -e X=1 img": sets,
+      "docker run --env=X=1 img": sets,
+      "systemd-run -E X=1 cmd": sets,
       "bash -c 'X=1 git commit'": sets,
       "bash <<< 'X=1 git commit'": sets,
       "echo 'export X=1' | sh": sets,
       "alias g='X=1 git'\ng commit": sets,
+      // allexport makes a quiet setter an export
+      "set -a; read X <<< 1; git commit": sets,
+      "set -eua; for X in 1; do git commit; done": sets,
+      "set -o allexport; : ${X:=1}; git commit": sets,
     };
     expect(await verdicts(rules, Object.keys(cases))).toEqual(cases);
   });
@@ -95,13 +142,17 @@ describe("setsVar", () => {
     const cases = {
       "export $NAME=1": unsure,
       'declare "$NAME=1"': unsure,
-      "set -a; read X <<< 1; git commit": unsure,
-      "set -o allexport": unsure,
+      "builtin export $NAME=1": unsure,
+      "declare -n ref=X; ref=1": unsure,
+      "set -a; (( X = 1 )); git commit": unsure,
+      // allexport and a file read as shell text: its assignments are exported
+      "set -a; source .env; git commit": unsure,
+      "set -a; . ./env": unsure,
     };
     expect(await verdicts(rules, Object.keys(cases))).toEqual(cases);
   });
 
-  test("other variables and the name as plain text pass", async () => {
+  test("other variables, reads and the name as plain text pass", async () => {
     const cases = {
       "XX=1 git commit": "pass",
       "X_OLD=1 ls": "pass",
@@ -109,9 +160,21 @@ describe("setsVar", () => {
       "echo X=1": "pass",
       "git commit -m 'X=1'": "pass",
       "grep -r 'X=' src": "pass",
+      "grep -e X=1 file": "pass",
+      "env grep X= -r .": "pass",
+      "declare -p X": "pass",
+      "export -n X": "pass",
+      "unset X": "pass",
       "read X <<< 1": "pass",
       "set -euo pipefail; ls": "pass",
+      "set -- -a": "pass",
+      "set -a; set +a; FOO=bar npm test": "pass",
+      // allexport with nothing after it that could assign
+      "set -a; pwd": "pass",
+      "source .venv/bin/activate": "pass",
       "export Y=$Z": "pass",
+      'export "Y=$Z"': "pass",
+      "declare -a arr": "pass",
       "FOO=bar npm test": "pass",
     };
     expect(await verdicts(rules, Object.keys(cases))).toEqual(cases);

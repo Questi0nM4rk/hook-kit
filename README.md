@@ -87,6 +87,7 @@ If hook-kit cannot tell what a command does, it never lets it pass in silence. T
 - `strict-deny` denies it. Use it for a guard where nobody should be asked, such as a check that must not be bypassed.
 - `strict-but-asks` asks the person. Use it where hook-kit is the permission system and a person is present.
 
+`setsVar("NAME")` fires on every spelling that puts `NAME` into a command's environment, and treats three things as cannot-verify: a declaration whose word is not a literal (`export $N=1`), a nameref to the variable, and allexport (`set -a`) followed by arithmetic or a sourced file.
 A shell parser that fails to load denies everything under both. A library caller passes `security: STRICT_DENY` or `STRICT_BUT_ASKS` to `evaluate` or `run`.
 One binary can hold the rules of several tools: `hook-kit build a/rules.ts b/rules.ts --out guard --adapter cc-tools --security strict-deny`.
 The Claude Code adapter also passes events that have no tool (`Stop`, `SubagentStop`, `SessionStart`) to the modules that list them in `events`; a `deny` there exits 2 with the reason on stderr, which blocks the stop.

@@ -135,6 +135,16 @@ describe("harness adapters", () => {
       });
     });
 
+    test("a guard path nobody can run blocks the call instead of failing the handler", async () => {
+      const blocked = await toolCall(
+        { toolName: "bash", input: { command: "ls" } },
+        headless,
+        "bad\u0000path",
+      );
+      expect(blocked?.block).toBe(true);
+      expect(blocked?.reason).toContain("[hook-kit]");
+    });
+
     test("a guard that is not there blocks every call", async () => {
       const blocked = await toolCall(
         { toolName: "bash", input: { command: "ls" } },

@@ -87,22 +87,30 @@ async function judgeAll(guard: string, calls: readonly ToolCall[]): Promise<Verd
 export function piGuard(guardPath: string): (pi: ExtensionApi) => void {
   return (pi) => {
     pi.on("tool_call", async (event, ctx) => {
-      const guard = resolve(ctx.cwd, guardPath);
-      const calls = toToolCalls(event, ctx.cwd, ctx.sessionManager.getSessionId());
-      const verdict = await judgeAll(guard, calls);
-      if (verdict.decision === "allow") {
-        return;
+      try {
+        const guard = resolve(ctx.cwd, guardPath);
+        const calls = toToolCalls(event, ctx.cwd, ctx.sessionManager.getSessionId());
+        const verdict = await judgeAll(guard, calls);
+        if (verdict.decision === "allow") {
+          return;
+        }
+        if (verdict.decision === "deny") {
+          return { block: true, reason: verdict.reason };
+        }
+        if (!ctx.hasUI) {
+          return { block: true, reason: `${verdict.reason} (nobody can be asked in this run)` };
+        }
+        const allowed = await ctx.ui.confirm("hook-kit", verdict.reason);
+        return allowed
+          ? undefined
+          : { block: true, reason: `${verdict.reason} (the person said no)` };
+      } catch (cause) {
+        // A throw here must block the call, not reach Pi as a failed handler.
+        return {
+          block: true,
+          reason: `[hook-kit] denied: the guard could not judge (${String(cause)})`,
+        };
       }
-      if (verdict.decision === "deny") {
-        return { block: true, reason: verdict.reason };
-      }
-      if (!ctx.hasUI) {
-        return { block: true, reason: `${verdict.reason} (nobody can be asked in this run)` };
-      }
-      const allowed = await ctx.ui.confirm("hook-kit", verdict.reason);
-      return allowed
-        ? undefined
-        : { block: true, reason: `${verdict.reason} (the person said no)` };
     });
   };
 }

@@ -207,11 +207,14 @@ describe("one guard binary from two rule files", () => {
     expect(allowed).toEqual({ exit: 0, stdout: "", stderr: "" });
   });
 
-  /** The reason of the deny a command gets, or "pass". */
+  /** "pass" only for a silent exit 0; otherwise the decision and its reason. */
   async function verdict(command: string): Promise<string> {
     const out = await run(preToolUse("Bash", { command }));
-    if (out.stdout === "") {
+    if (out.exit === 0 && out.stdout === "" && out.stderr === "") {
       return "pass";
+    }
+    if (out.stdout === "") {
+      return `exit ${String(out.exit)}: ${out.stderr.trim()}`;
     }
     const answer = (
       JSON.parse(out.stdout) as {
@@ -226,7 +229,7 @@ describe("one guard binary from two rule files", () => {
     expect(await verdict("TOOL_A_ALLOW=1 git commit")).toBe(sets);
     expect(await verdict("env TOOL_A_ALLOW=1 git commit")).toBe(sets);
     expect(await verdict("export $NAME=1")).toBe(
-      "deny: [tool-a] cannot verify that TOOL_A_ALLOW is not set (a dynamic declaration, or allexport)",
+      "deny: [tool-a] cannot verify that TOOL_A_ALLOW is not set (a dynamic declaration, a nameref or allexport)",
     );
     expect(await verdict("FOO=bar ls")).toBe("pass");
   });
@@ -237,6 +240,65 @@ describe("one guard binary from two rule files", () => {
       "deny: the script bash reads from stdin is not a literal — cannot inspect",
     );
     expect(await verdict("echo 'ls /tmp' | sh")).toBe("pass");
+  });
+
+  describe("the answer and the event always arrive whole, or the call is denied", () => {
+    const denied = preToolUse("Bash", { command: "rm -rf /tmp/x" });
+
+    /** Run a shell line that starts the guard; the event is in the file $EVENT. */
+    async function sh(line: string): Promise<HkResult> {
+      const eventFile = join(root, "event.json");
+      writeFileSync(eventFile, denied, "utf8");
+      const proc = Bun.spawn(["sh", "-c", line], {
+        cwd: sandbox.dir,
+        env: { ...process.env, GUARD: bin, EVENT: eventFile },
+        stdin: "ignore",
+        stdout: "pipe",
+        stderr: "pipe",
+      });
+      const [stdout, stderr, exit] = await Promise.all([
+        new Response(proc.stdout).text(),
+        new Response(proc.stderr).text(),
+        proc.exited,
+      ]);
+      return { exit, stdout, stderr };
+    }
+
+    test("a stdout pipe that is full when the guard answers still gets the deny", async () => {
+      // 64 KiB of filler fills the pipe, then the guard inherits it as stdout
+      // while nobody reads yet. An answer written without waiting for the pipe
+      // was dropped at exit: exit 0, no JSON, which Claude Code reads as allow.
+      const out = await sh(
+        '(head -c 65536 /dev/zero; exec "$GUARD" < "$EVENT") | (sleep 0.3; cat)',
+      );
+      const answer = out.stdout.replaceAll("\u0000", "");
+      expect(JSON.parse(answer)).toMatchObject({
+        hookSpecificOutput: { permissionDecision: "deny" },
+      });
+    });
+
+    test("no stdin, a closed stdin and an event cut short each deny with the cause", async () => {
+      const cut = "malformed hook input";
+      for (const line of [
+        '"$GUARD" < /dev/null',
+        '"$GUARD" <&-',
+        'head -c 40 "$EVENT" | "$GUARD"',
+        '(sleep 0.2; head -c 40 "$EVENT") | "$GUARD"',
+      ]) {
+        // biome-ignore lint/performance/noAwaitInLoops: four short runs of one binary, kept in order so a failure names its line.
+        const out = await sh(line);
+        expect({ line, exit: out.exit, stdout: out.stdout }).toEqual({ line, exit: 2, stdout: "" });
+        expect(out.stderr).toContain(cut);
+      }
+    });
+
+    test("an event that arrives late or in two pieces is still judged", async () => {
+      const out = await sh('(head -c 40 "$EVENT"; sleep 0.3; tail -c +41 "$EVENT") | "$GUARD"');
+      expect(out.exit).toBe(0);
+      expect(JSON.parse(out.stdout)).toMatchObject({
+        hookSpecificOutput: { permissionDecision: "deny" },
+      });
+    });
   });
 
   test("a build without --security is refused", async () => {
