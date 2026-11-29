@@ -37,13 +37,25 @@ describe("SA-01 dynamic command word", () => {
     expect(out.terminal).toBeNull();
   });
 
-  test("does NOT escalate an annotation (note) rule on a dynamic word", async () => {
+  test("a note rule adds nothing on a dynamic word; the engine still escalates it", async () => {
     const out = await runModule({
       module: moduleWith([cmd("rm").note("heads up")]),
       command: "$CMD -rf /tmp/x",
     });
-    expect(out.terminal).toBeNull();
+    expect(out.terminal).toEqual({
+      kind: "ask",
+      reason: "command word is dynamic ($CMD) — cannot verify",
+    });
     expect(out.annotations).toHaveLength(0);
+  });
+
+  test("a dynamic word behind two wrappers escalates (sudo env $CMD)", async () => {
+    const out = await runModule({
+      module: moduleWith([cmd("echo").deny("echo blocked")]),
+      command: "sudo env $CMD",
+    });
+    expect(out.terminal?.kind).toBe("ask");
+    expect(out.terminal?.reason).toContain("command word is dynamic");
   });
 
   test("does NOT escalate on a resolved, non-matching command", async () => {

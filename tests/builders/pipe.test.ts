@@ -119,31 +119,40 @@ describe("pipe() dynamic-command-word escalation", () => {
     expect(out.terminal).toBeNull();
   });
 
-  test("does NOT escalate a note (annotation) rule on a dynamic sink", async () => {
+  test("a note rule adds nothing on a dynamic sink; the engine still escalates the dynamic word", async () => {
     const out = await runModule({
       module: mod(pipe(FETCHERS, SHELLS).note("heads up")),
       command: "curl x | $SHELL",
     });
-    expect(out.terminal).toBeNull();
+    expect(out.terminal).toEqual({
+      kind: "ask",
+      reason: "command word is dynamic ($SHELL) — cannot verify",
+    });
     expect(out.annotations).toHaveLength(0);
   });
 
-  test("does NOT escalate when the resolved source does not match (dynamic sink)", async () => {
+  test("a dynamic sink is denied by the engine even when the source does not match", async () => {
     const out = await runModule({
       module: denyRce(),
       command: "cat install.sh | $SHELL",
       security: STRICT_DENY,
     });
-    expect(out.terminal).toBeNull();
+    expect(out.terminal).toEqual({
+      kind: "deny",
+      reason: "command word is dynamic ($SHELL) — cannot verify",
+    });
   });
 
-  test("does NOT escalate when the resolved sink does not match (dynamic source)", async () => {
+  test("a dynamic source is denied by the engine even when the sink does not match", async () => {
     const out = await runModule({
       module: denyRce(),
       command: "$FETCH | jq .name",
       security: STRICT_DENY,
     });
-    expect(out.terminal).toBeNull();
+    expect(out.terminal).toEqual({
+      kind: "deny",
+      reason: "command word is dynamic ($FETCH) — cannot verify",
+    });
   });
 
   test("does NOT escalate a fully-resolved unrelated pipeline", async () => {

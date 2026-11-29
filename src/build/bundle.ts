@@ -56,17 +56,30 @@ function dynamicLoadAndDispatch(
     "  }",
     "  return modules;",
     "};",
+    // An entrypoint whose init never settles would let the process end with
+    // exit 0 and no verdict: when the event loop runs dry before the load
+    // finished, that is a failed load too.
+    "let settled = false;",
+    "const fail = (err) => {",
+    "  settled = true;",
+    `  return ${dispatchOnLoadError};`,
+    "};",
+    'process.once("beforeExit", () => {',
+    '  if (!settled) fail(new Error("the entrypoint never finished loading"));',
+    "});",
     "Promise.all([",
     ...entrypoints.map((e) => `  import(${JSON.stringify(e)}).then(load(${JSON.stringify(e)})),`),
     "]).then(",
     "  (lists) => {",
+    "    settled = true;",
     "    const modules = lists.flat();",
     `    ${dispatch}`,
     "  },",
     // A failed load (import, async init, wrong export) is an internal error:
     // the dispatcher runs with no modules and the error, so onInternalError
     // (default deny) decides instead of the process exiting 1.
-    `  (err) => ${dispatchOnLoadError},`,
+    // `throw undefined` must still count as a failure.
+    '  (err) => fail(err ?? new Error("the entrypoint failed without an error")),',
     ");",
     "",
   ].join("\n");

@@ -4,7 +4,6 @@
 import { createHash } from "node:crypto";
 import {
   findCalls,
-  isShellInterpreter,
   ParseSyntaxError,
   parse,
   type ResolveFlagsOptions,
@@ -661,22 +660,19 @@ async function evaluateInternal(
           // onInternalError): skip this call's recursion.
           continue;
         }
-        // SA-02: a shell-interpreter layer with a DYNAMIC body (eval "$X",
-        // sh -c "$DYN", bash -c "$VAR"; including chained `sudo bash -c "$X"`)
-        // surfaces as `wrapped-opaque` — there is no static script to re-parse,
-        // so the wrapped-script path below would silently skip it. Escalate per
-        // the security policy instead. So does any other wrapper whose script
-        // shell-ast marks `dynamic-script` (`env -S "$X"`). A dynamic command
-        // (sudo $X) is the cmd() builder's case (SA-01).
-        const opaqueShell = chain.find(
-          (u) =>
-            u.kind === "wrapped-opaque" &&
-            (u.reason === "dynamic-script" || isShellInterpreter(u.wrapper)),
-        );
-        if (opaqueShell?.kind === "wrapped-opaque") {
+        // An opaque layer anywhere in the chain is something no rule can
+        // read: a script that is not a literal (eval "$X", bash -c "$VAR",
+        // env -S "$X", python -c …), a command name that is not a literal
+        // ($CMD, sudo env $CMD, /bin/r*), or a shell -c with no script. It
+        // never passes unjudged: escalate per the security policy, whatever
+        // rules the modules hold.
+        const opaque = chain.find((u) => u.kind === "wrapped-opaque");
+        if (opaque?.kind === "wrapped-opaque") {
           const esc = escalate(
             ctx.security.uncertaintyDecision,
-            `opaque inline-shell body (${opaqueShell.wrapper} with a dynamic script) — cannot inspect`,
+            opaque.reason === "dynamic-command"
+              ? `command word is dynamic (${opaque.wrapper}) — cannot verify`
+              : `opaque inline-shell body (${opaque.wrapper} with a dynamic script) — cannot inspect`,
           );
           // Fire the observer record once for this escalation (deny OR ask),
           // tagged reasonKind:"uncertainty", before returning/accumulating.

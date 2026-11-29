@@ -54,10 +54,15 @@ describe("SA-09 allowOnly", () => {
     expect(o.terminal?.kind).toBe("deny");
   });
 
-  test("annotation rule stays silent on a dynamic command word", async () => {
+  test("an annotation rule adds nothing on a dynamic command word; the engine escalates it", async () => {
     const o = await run("$CMD args", allowOnly("git").warning("heads up"));
-    expect(o.terminal).toBeNull();
+    expect(o.terminal?.reason).toBe("command word is dynamic ($CMD) — cannot verify");
     expect(o.annotations).toHaveLength(0);
+  });
+
+  test("an assignment-only statement runs no command and passes", async () => {
+    const o = await run("FOO=bar", allowOnly("echo").deny("not allowed"));
+    expect(o.terminal).toBeNull();
   });
 
   test("an allowlisted wrapper with a dynamic inner escalates (sudo $cmd, sudo allowed)", async () => {
@@ -87,9 +92,9 @@ describe("SA-09 allowOnly", () => {
     expect(o.terminal?.kind).toBe("deny");
   });
 
-  test("annotation rule stays silent on an allowlisted wrapper with dynamic inner", async () => {
+  test("an annotation rule adds nothing on a wrapper with a dynamic inner; the engine escalates it", async () => {
     const o = await run("sudo $cmd", allowOnly("sudo", "git").warning("heads up"));
-    expect(o.terminal).toBeNull();
+    expect(o.terminal?.reason).toBe("command word is dynamic (sudo) — cannot verify");
     expect(o.annotations).toHaveLength(0);
   });
 

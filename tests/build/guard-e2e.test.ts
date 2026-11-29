@@ -7,7 +7,7 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { makeSandbox } from "./_sandbox.js";
-import { type HkResult, HOOK_KIT_ROOT, runBin, symlinkDeps } from "./_staged.js";
+import { type HkResult, HOOK_KIT_ROOT, runBin, stageBinary, symlinkDeps } from "./_staged.js";
 
 const TOOL_A_RULES = `
 import { cmd, createModule } from "@questi0nm4rk/hook-kit";
@@ -159,6 +159,23 @@ describe("one guard binary from two rule files", () => {
     expect(out.stderr).toContain("PreToolUse event without tool_name and tool_input");
   });
 
+  test("a PreToolUse event with an empty tool name denies", async () => {
+    const out = await run(preToolUse("", {}));
+    expect(out.exit).toBe(2);
+    expect(out.stderr).toContain("PreToolUse event without tool_name and tool_input");
+  });
+
+  test("a command name that is not a literal is denied, whatever the rules", async () => {
+    const out = await run(preToolUse("Bash", { command: "sudo env $CMD -rf /x" }));
+    expect(JSON.parse(out.stdout)).toEqual({
+      hookSpecificOutput: {
+        hookEventName: "PreToolUse",
+        permissionDecision: "deny",
+        permissionDecisionReason: "command word is dynamic (env) — cannot verify",
+      },
+    });
+  });
+
   test("a command shell-ast cannot parse is denied under strict-deny", async () => {
     const out = await run(preToolUse("Bash", { command: "echo 'unterminated" }));
     expect(JSON.parse(out.stdout)).toEqual({
@@ -190,4 +207,37 @@ describe("one guard binary from two rule files", () => {
     expect(exit).toBe(1);
     expect(stderr).toContain("--security is required, one of: strict-deny, strict-but-asks");
   });
+});
+
+describe("a rule file that fails to load denies", () => {
+  const event = preToolUse("Bash", { command: "echo probe" });
+
+  async function verdictOf(hooksFixture: string): Promise<HkResult> {
+    const guard = await stageBinary({ hooksFixture, adapter: "cc-tools" });
+    try {
+      return await guard.runStdin(event);
+    } finally {
+      guard.cleanup();
+    }
+  }
+
+  test(
+    "an init that throws undefined",
+    async () => {
+      const out = await verdictOf("export default async () => { throw undefined; };");
+      expect(out.exit).toBe(2);
+      expect(out.stderr).toContain("the entrypoint failed without an error");
+    },
+    BUILD_TIMEOUT_MS,
+  );
+
+  test(
+    "an init that never finishes",
+    async () => {
+      const out = await verdictOf("export default () => new Promise(() => {});");
+      expect(out.exit).toBe(2);
+      expect(out.stderr).toContain("the entrypoint never finished loading");
+    },
+    BUILD_TIMEOUT_MS,
+  );
 });

@@ -301,7 +301,7 @@ export function parseHookInput(rawText: string): HookEvent {
   }
   if (
     TOOL_EVENTS.has(parsed.hook_event_name) &&
-    (parsed.tool_name === undefined || parsed.tool_input === undefined)
+    (parsed.tool_name === undefined || parsed.tool_name === "" || parsed.tool_input === undefined)
   ) {
     throw new HookInputError(
       new Error(`${parsed.hook_event_name} event without tool_name and tool_input`),

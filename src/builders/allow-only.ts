@@ -30,11 +30,14 @@ function scanAllowlist(
     // allowlisted wrapper certify an unverifiable inner — a fail-open. Treat
     // it as dynamic (like a bare dynamic word): the allowlist can't prove the
     // inner command is allowed. Mirrors the bare-`$cmd` path below.
-    if (u !== null && u.kind === "wrapped-opaque") {
+    if (u === null) {
+      continue; // an assignment-only statement (`X=1`) runs no command
+    }
+    if (u.kind === "wrapped-opaque") {
       dynamic = true;
       continue;
     }
-    const name = u === null ? undefined : resolvedCmd(u);
+    const name = resolvedCmd(u);
     if (name === undefined) {
       dynamic = true; // dynamic command word — unverifiable
       continue;
