@@ -3,12 +3,17 @@
 
 import { createHash } from "node:crypto";
 import {
+  DYNAMIC,
+  findAliasUses,
   findCalls,
+  findExecCalls,
+  findStdinScriptsParsed,
   ParseSyntaxError,
   parse,
   type ResolveFlagsOptions,
   type ShellFile,
   scriptToParse,
+  unwrapCall,
   unwrapDeepParsed,
   WasmLoadError,
   WasmRuntimeError,
@@ -716,6 +721,45 @@ async function evaluateInternal(
         }
         annotations.push(...inner.annotations);
       }
+
+      // Commands the calls above do not show: a script a shell reads from
+      // stdin, a `find -exec` clause, the body of an alias. A literal one is
+      // judged like an inline script; one that is not a literal escalates.
+      const command = typeof event.toolInput.command === "string" ? event.toolInput.command : "";
+      for (const hidden of await hiddenScripts(ast, command, ctx.shellAstOpts)) {
+        if (hidden.script === null) {
+          const esc = escalate(
+            ctx.security.uncertaintyDecision,
+            `${hidden.what} is not a literal — cannot inspect`,
+          );
+          notifyEscalation("hidden-script", esc);
+          if (esc?.kind === "deny") {
+            drainContextErrors();
+            // biome-ignore lint/performance/noAwaitInLoops: hidden scripts are judged one by one, in source order, so the first deny ends the walk.
+            await flushState();
+            return { terminal: esc, annotations: keepOnlyErrors(annotations) };
+          }
+          terminal ??= esc;
+          continue;
+        }
+        const synthetic: HookEvent = {
+          ...event,
+          toolInput: { ...event.toolInput, command: hidden.script },
+        };
+        const inner = await evaluateInternal(synthetic, modules, opts, {
+          depth: internal.depth + 1,
+        });
+        if (inner.terminal?.kind === "deny") {
+          drainContextErrors();
+          await flushState();
+          return {
+            terminal: inner.terminal,
+            annotations: keepOnlyErrors([...annotations, ...inner.annotations]),
+          };
+        }
+        terminal ??= inner.terminal;
+        annotations.push(...inner.annotations);
+      }
     }
   }
 
@@ -766,6 +810,51 @@ async function evaluateInternal(
 
   await flushState();
   return finish(terminal, annotations);
+}
+
+/** The source text between the first and the last of `nodes`. */
+function sourceOf(
+  command: string,
+  nodes: readonly { readonly pos: { offset: number }; readonly end: { offset: number } }[],
+): string {
+  const first = nodes[0];
+  const last = nodes.at(-1);
+  return first === undefined || last === undefined
+    ? ""
+    : command.slice(first.pos.offset, last.end.offset);
+}
+
+/**
+ * The commands a script runs without showing them as a call of its own:
+ * a script a shell reads from stdin (`bash <<< '…'`, `echo … | sh`, a
+ * here-document), each `-exec` clause of a `find`, and the body of an alias
+ * defined earlier in the same script. `script` is the text to judge, or null
+ * when it is not a literal in the source (`cat f | bash`, `alias r=$X`).
+ */
+async function hiddenScripts(
+  ast: ShellFile,
+  command: string,
+  shellAstOpts: EvalContext["shellAstOpts"],
+): Promise<{ readonly what: string; readonly script: string | null }[]> {
+  const stdin = await findStdinScriptsParsed(ast, shellAstOpts);
+  const out = stdin.map((s) => ({
+    what: `the script ${s.shell} reads from stdin`,
+    script: s.script === DYNAMIC ? null : s.script,
+  }));
+  for (const use of findAliasUses(ast)) {
+    const rest = sourceOf(command, use.call.args.slice(1));
+    out.push({
+      what: `the alias ${use.name}`,
+      script: use.script === DYNAMIC ? null : `${use.script} ${rest}`,
+    });
+  }
+  for (const call of findCalls(ast)) {
+    const unwrapped = unwrapCall(call, shellAstOpts);
+    for (const clause of unwrapped === null ? [] : findExecCalls(unwrapped)) {
+      out.push({ what: "a find -exec clause", script: sourceOf(command, clause.call.args) });
+    }
+  }
+  return out;
 }
 
 /** Route a thrown `parse()` error into the SA-03 buckets (kept out of

@@ -39,9 +39,12 @@ describe("pipe()", () => {
     expect(d).toBeNull();
   });
 
-  test("does not match `cat file | bash` (different source)", async () => {
+  test("`cat file | bash` is not this rule's match; the engine escalates the unread script", async () => {
     const d = await run("cat install.sh | bash", pipe(FETCHERS, SHELLS).deny("RCE risk"));
-    expect(d).toBeNull();
+    expect(d).toEqual({
+      kind: "ask",
+      reason: "the script bash reads from stdin is not a literal — cannot inspect",
+    });
   });
 
   test("does not match `&&` chains (not pipes)", async () => {

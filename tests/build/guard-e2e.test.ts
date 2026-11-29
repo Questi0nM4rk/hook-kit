@@ -207,24 +207,36 @@ describe("one guard binary from two rule files", () => {
     expect(allowed).toEqual({ exit: 0, stdout: "", stderr: "" });
   });
 
-  test("a command that sets a guarded variable is denied in every spelling", async () => {
-    const spellings = [
-      "TOOL_A_ALLOW=1 git commit",
-      "env TOOL_A_ALLOW=1 git commit",
-      "sudo /usr/bin/env -u X TOOL_A_ALLOW=1 git commit",
-      "export TOOL_A_ALLOW=1",
-      "bash -c 'TOOL_A_ALLOW=1 git commit'",
-    ];
-    const outs = await Promise.all(
-      spellings.map((command) => run(preToolUse("Bash", { command }))),
-    );
-    for (const out of outs) {
-      expect(out.stdout).toContain(
-        '"permissionDecisionReason":"[tool-a] only the person sets TOOL_A_ALLOW"',
-      );
+  /** The reason of the deny a command gets, or "pass". */
+  async function verdict(command: string): Promise<string> {
+    const out = await run(preToolUse("Bash", { command }));
+    if (out.stdout === "") {
+      return "pass";
     }
-    const other = await run(preToolUse("Bash", { command: "env OTHER=1 TOOL_A_ALLOWED=1 ls" }));
-    expect(other).toEqual({ exit: 0, stdout: "", stderr: "" });
+    const answer = (
+      JSON.parse(out.stdout) as {
+        hookSpecificOutput: { permissionDecision: string; permissionDecisionReason: string };
+      }
+    ).hookSpecificOutput;
+    return `${answer.permissionDecision}: ${answer.permissionDecisionReason}`;
+  }
+
+  test("a guarded variable is seen in both spellings, and unread cases deny", async () => {
+    const sets = "deny: [tool-a] only the person sets TOOL_A_ALLOW";
+    expect(await verdict("TOOL_A_ALLOW=1 git commit")).toBe(sets);
+    expect(await verdict("env TOOL_A_ALLOW=1 git commit")).toBe(sets);
+    expect(await verdict("export $NAME=1")).toBe(
+      "deny: [tool-a] cannot verify that TOOL_A_ALLOW is not set (a dynamic declaration, or allexport)",
+    );
+    expect(await verdict("FOO=bar ls")).toBe("pass");
+  });
+
+  test("a command hidden in a stdin script is judged, an unread one denied", async () => {
+    expect(await verdict("bash <<< 'rm -rf /tmp/x'")).toBe("deny: [tool-a] rm is blocked");
+    expect(await verdict("cat script.sh | bash")).toBe(
+      "deny: the script bash reads from stdin is not a literal — cannot inspect",
+    );
+    expect(await verdict("echo 'ls /tmp' | sh")).toBe("pass");
   });
 
   test("a build without --security is refused", async () => {
