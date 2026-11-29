@@ -14,6 +14,7 @@ export { path } from "./builders/path.js";
 export { pipe } from "./builders/pipe.js";
 export { type ProtectMode, protectPath } from "./builders/protect-path.js";
 export { redirect } from "./builders/redirect.js";
+export { setsVar } from "./builders/sets-var.js";
 export { stateful } from "./builders/state.js";
 // Annotation formatters — re-exported for custom adapters emitting the
 // shell-wrapper convention. Pass `defaultLabel` to override the "[hook-kit]"

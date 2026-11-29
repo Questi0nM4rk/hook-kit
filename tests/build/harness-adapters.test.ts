@@ -11,7 +11,7 @@ import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { judge, type Verdict } from "../../adapters/guard.js";
 import { type ToolEvent, toToolCall } from "../../adapters/opencode/index.js";
-import piExtension, { type ToolCallEvent } from "../../adapters/pi/index.js";
+import { piGuard, type ToolCallEvent } from "../../adapters/pi/index.js";
 import { HOOK_KIT_ROOT, type StagedBinary, stageBinary } from "./_staged.js";
 
 const RULES = `
@@ -75,9 +75,11 @@ describe("harness adapters", () => {
     async function toolCall(
       event: ToolCallEvent,
       ui: { hasUI: boolean; answer?: boolean },
+      guardPath: string = guard.binPath,
     ): Promise<{ block: true; reason: string } | undefined> {
-      let handler: Parameters<Parameters<typeof piExtension>[0]["on"]>[1] | undefined;
-      piExtension({
+      const extension = piGuard(guardPath);
+      let handler: Parameters<Parameters<typeof extension>[0]["on"]>[1] | undefined;
+      extension({
         on: (_name, registered) => {
           handler = registered;
         },
@@ -94,13 +96,6 @@ describe("harness adapters", () => {
     }
 
     const headless = { hasUI: false };
-
-    beforeAll(() => {
-      process.env.HOOK_KIT_GUARD = guard.binPath;
-    });
-    afterAll(() => {
-      delete process.env.HOOK_KIT_GUARD;
-    });
 
     test("an allowed call runs, a denied one is blocked with the reason", async () => {
       expect(await toolCall({ toolName: "bash", input: { command: "ls" } }, headless)).toBe(
@@ -140,14 +135,13 @@ describe("harness adapters", () => {
       });
     });
 
-    test("without a guard every call is blocked", async () => {
-      delete process.env.HOOK_KIT_GUARD;
-      const blocked = await toolCall({ toolName: "bash", input: { command: "ls" } }, headless);
-      process.env.HOOK_KIT_GUARD = guard.binPath;
-      expect(blocked).toEqual({
-        block: true,
-        reason: "[hook-kit] denied: HOOK_KIT_GUARD names no guard binary",
-      });
+    test("a guard that is not there blocks every call", async () => {
+      const blocked = await toolCall(
+        { toolName: "bash", input: { command: "ls" } },
+        headless,
+        "no-such-guard",
+      );
+      expect(blocked?.reason).toContain("did not start");
     });
   });
 

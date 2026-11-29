@@ -43,7 +43,7 @@ bun run build:bin                 # compile dist/hook-kit binary
 ```text
 src/version.ts    VERSION (single source of truth, sourced from package.json)
 src/core/         types, decision constructors, event helpers, createModule()
-src/builders/     cmd(), path(), pipe(), redirect(), content(), custom(), stateful()
+src/builders/     cmd(), path(), pipe(), redirect(), content(), custom(), stateful(), setsVar()
                   — primitives; no pre-built rules ship
 src/engine/       evaluate() loop + helpers (flag aliases, inline-shell extraction)
 src/wrapper/      hk.ts — runShell() (the v0.3 default for compiled binaries)
@@ -61,7 +61,7 @@ src/build/        hook-kit CLI: build, broker, watch, subscribe, decide, list
 
 - **Shell wrapper (default):** `hook-kit build src/hooks.ts --out dist/hk --security strict-but-asks` (adapter defaults to `shell`; `--security strict-deny|strict-but-asks` is required). The compiled binary is `hk -c "<cmd>"`-shaped. Caller-agnostic.
 - **CC tool-call adapter:** `hook-kit build a/rules.ts b/rules.ts --out dist/guard --adapter cc-tools --security strict-deny`. Reads a Claude Code hook event on stdin: every tool (`Bash` included) and events without a tool (`Stop`, `SubagentStop`). Several rule files give one binary.
-- **OpenCode / Pi:** `adapters/opencode` (plugin) and `adapters/pi` (extension) run that same guard binary and map its answer to the harness; `adapters/guard.ts` is the shared caller.
+- **OpenCode / Pi:** `adapters/opencode` (plugin, option `guard`) and `adapters/pi` (`piGuard("dist/guard")`) run that same guard binary and map its answer to the harness; `adapters/guard.ts` is the shared caller.
 - **Library:** import `evaluate` + builders directly, OR `runShell(modules)` for in-process wrapper use.
 
 ## Output Convention (the contract for shell-wrapper mode)
@@ -98,7 +98,7 @@ bun scripts/check-coverage.ts && bun test tests-isolated/ && bun test examples/a
 
 The coverage script internally runs `bun test tests/ --coverage`. Each invocation is a separate process to keep `mock.module()` and bun's resolution scopes isolated (oven-sh/bun#14516 / L-S1b-3).
 
-- `tests/` — the regular unit + integration suite (the bulk of the 926 tests across all three suites). The coverage-floor enforcer parses its `--coverage` output.
+- `tests/` — the regular unit + integration suite (the bulk of the 928 tests across all three suites). The coverage-floor enforcer parses its `--coverage` output.
 - `tests-isolated/` — tests that need `mock.module()` for module-level mocks. **Don't add `mock.module()` to anything under `tests/` — put it under `tests-isolated/` instead.**
 - `examples/adapter-template/tests/` — adapter template's in-process unit tests. Run in their own process so any future example-local `mock.module()` use can't poison the core suite.
 - `tests/builders/` — one file per builder primitive (renamed from `tests/rules/` in 0.5.1).

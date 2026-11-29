@@ -1,11 +1,13 @@
 // Pi extension: every tool call is judged by a hook-kit guard binary before it
-// runs. Load it with `pi -e <hook-kit>/adapters/pi/index.ts`, or link the
-// directory into ~/.pi/agent/extensions/. HOOK_KIT_GUARD names the guard
-// binary by its absolute path.
+// runs. A project's extension file, .pi/extensions/hook-kit.ts, is two lines:
 //
+//   import { piGuard } from "<hook-kit>/adapters/pi/index.ts";
+//   export default piGuard("dist/guard");
+//
+// The guard binary is named absolute or relative to the project directory.
 // deny → the call is blocked with the guard's reason. ask → Pi's own confirm
-// dialog; a run with no dialog (print, json) blocks. No guard → every call is
-// blocked.
+// dialog; a run with no dialog (print, json) blocks. A guard that does not
+// start blocks every call.
 
 import { resolve } from "node:path";
 import { judge, type ToolCall, type Verdict } from "../guard.ts";
@@ -80,25 +82,27 @@ async function judgeAll(guard: string, calls: readonly ToolCall[]): Promise<Verd
   );
 }
 
-// biome-ignore lint/style/noDefaultExport: Pi loads an extension by its default export.
-export default function hookKitGuard(pi: ExtensionApi): void {
-  pi.on("tool_call", async (event, ctx) => {
-    const guard = process.env.HOOK_KIT_GUARD;
-    if (guard === undefined || guard === "") {
-      return { block: true, reason: "[hook-kit] denied: HOOK_KIT_GUARD names no guard binary" };
-    }
-    const calls = toToolCalls(event, ctx.cwd, ctx.sessionManager.getSessionId());
-    const verdict = await judgeAll(guard, calls);
-    if (verdict.decision === "allow") {
-      return;
-    }
-    if (verdict.decision === "deny") {
-      return { block: true, reason: verdict.reason };
-    }
-    if (!ctx.hasUI) {
-      return { block: true, reason: `${verdict.reason} (nobody can be asked in this run)` };
-    }
-    const allowed = await ctx.ui.confirm("hook-kit", verdict.reason);
-    return allowed ? undefined : { block: true, reason: `${verdict.reason} (the person said no)` };
-  });
+/** The extension for one guard binary: what a project's extension file
+ *  default-exports. */
+export function piGuard(guardPath: string): (pi: ExtensionApi) => void {
+  return (pi) => {
+    pi.on("tool_call", async (event, ctx) => {
+      const guard = resolve(ctx.cwd, guardPath);
+      const calls = toToolCalls(event, ctx.cwd, ctx.sessionManager.getSessionId());
+      const verdict = await judgeAll(guard, calls);
+      if (verdict.decision === "allow") {
+        return;
+      }
+      if (verdict.decision === "deny") {
+        return { block: true, reason: verdict.reason };
+      }
+      if (!ctx.hasUI) {
+        return { block: true, reason: `${verdict.reason} (nobody can be asked in this run)` };
+      }
+      const allowed = await ctx.ui.confirm("hook-kit", verdict.reason);
+      return allowed
+        ? undefined
+        : { block: true, reason: `${verdict.reason} (the person said no)` };
+    });
+  };
 }

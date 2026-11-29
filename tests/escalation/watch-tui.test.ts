@@ -147,6 +147,12 @@ describe("hook-kit watch", () => {
     expect((await second).decision).toBe("deny");
   });
 
+  test("q ends watch from the list", async () => {
+    await shows("no pending requests");
+    await press("q");
+    await watch;
+  });
+
   test("ctrl-d ends watch", async () => {
     await shows("no pending requests");
     await press(CTRL_D);

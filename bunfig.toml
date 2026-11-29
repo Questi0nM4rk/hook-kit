@@ -13,4 +13,7 @@ coverage = true
 # coverage report so the floor measures src/ alone, as documented in CLAUDE.md.
 # A dependency linked from a local checkout is read from its source, outside
 # node_modules, so it would count too: keep shell-ast out by name.
-coveragePathIgnorePatterns = ["scripts/**", "**/shell-ast/**"]
+# src/lib/tui.ts is a copy of the qsm TUI kit. Its template's repository tests
+# it; hook-kit uses `paint` and `keysOf` of it, so its unused questions would
+# count against the floor of code that is hook-kit's own.
+coveragePathIgnorePatterns = ["scripts/**", "**/shell-ast/**", "src/lib/tui.ts"]

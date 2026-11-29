@@ -99,10 +99,10 @@ Claude Code's hook events and tool names (`PreToolUse`, `Bash`, `Write`, `Edit`,
 
 | Harness | Load | deny | ask |
 | --- | --- | --- | --- |
-| OpenCode 2.x | `"plugins": [{ "package": "<hook-kit>/adapters/opencode", "options": { "guard": "/abs/guard" } }]` in `opencode.json` | the tool call fails with the reason | OpenCode's own permission prompt, with the reason |
-| Pi | `HOOK_KIT_GUARD=/abs/guard pi -e <hook-kit>/adapters/pi/index.ts` | the tool call is blocked with the reason | Pi's confirm dialog; a run without a dialog blocks |
+| OpenCode 2.x | `"plugins": [{ "package": "<hook-kit>/adapters/opencode", "options": { "guard": "dist/guard" } }]` in the project's `opencode.json` | the tool call fails with the reason | OpenCode's own permission prompt, with the reason |
+| Pi | `.pi/extensions/hook-kit.ts` with `import { piGuard } from "<hook-kit>/adapters/pi/index.ts"; export default piGuard("dist/guard");` | the tool call is blocked with the reason | Pi's confirm dialog; a run without a dialog blocks |
 
-A missing guard, a guard that does not start and an answer nobody can read all deny. `opencode --auto` approves asks, hook-kit's included. With `HOOK_KIT_ASKPASS` set, the guard resolves an ask itself and the harness sees only allow or deny.
+The guard path is absolute or relative to the project directory. A missing guard, a guard that does not start and an answer nobody can read all deny. `opencode --auto` approves asks, hook-kit's included. With `HOOK_KIT_ASKPASS` set, the guard resolves an ask itself and the harness sees only allow or deny.
 The OpenCode adapter is proven against a live OpenCode 2.3.2 run. The Pi adapter type-checks against Pi 1.7.0's `ExtensionAPI` and is unverified against a live Pi.
 
 Decision log (experimental): set `HOOK_KIT_DECISION_LOG=/path/decisions.jsonl` and `hk` appends one JSON line per decision plus one `kind:"evaluation"` line per call with the final `allow`, `ask` or `deny`, so a dashboard can count allows.

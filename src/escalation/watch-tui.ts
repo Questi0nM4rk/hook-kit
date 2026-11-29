@@ -210,6 +210,13 @@ function isCtrl(key: PressedKey, name: string): boolean {
   return key.ctrl === true && key.name === name;
 }
 
+/** Keys that end `watch` beside clack's own cancel keys: `q` where the list is
+ *  shown (the kit's key map), and ctrl-d, on which readline closes its input
+ *  and would leave `watch` deaf. */
+function endsWatch(mode: WatchMode, char: string | undefined, key: PressedKey): boolean {
+  return isCtrl(key, "d") || (mode.kind === "list" && char === "q");
+}
+
 /** An action letter on a highlighted request opens its reason. */
 function openReason(
   char: string | undefined,
@@ -269,8 +276,8 @@ export interface RunWatchTuiOptions {
 }
 
 /** clack ends a prompt on enter and on a cancel key (esc, q, Q, ctrl-c).
- *  `watch` stays open on enter, and on a cancel key pressed while a reason is
- *  typed: there only ctrl-c quits. */
+ *  `watch` stays open on enter, and on esc pressed while a reason is typed:
+ *  there only ctrl-c quits. */
 class WatchPrompt extends Prompt<undefined> {
   /** Whether the key being handled may end `watch`; set on every key. */
   quits = true;
@@ -403,8 +410,7 @@ export async function runWatchTui(opts: RunWatchTuiOptions = {}): Promise<void> 
   });
 
   prompt.on("key", (char, key) => {
-    // readline closes its input on ctrl-d; without this `watch` could not end.
-    if (isCtrl(key, "d")) {
+    if (endsWatch(mode, char, key)) {
       prompt.quit();
       return;
     }

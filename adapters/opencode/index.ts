@@ -2,7 +2,9 @@
 // before it runs. Load it from opencode.json(c):
 //
 //   "plugins": [{ "package": "<hook-kit>/adapters/opencode",
-//                 "options": { "guard": "/absolute/path/to/guard" } }]
+//                 "options": { "guard": "dist/guard" } }]
+//
+// `guard` is the guard binary, absolute or relative to the project directory.
 //
 // deny → the call fails with the guard's reason. ask → OpenCode's own
 // permission prompt, with the reason as its message. No guard → every call is
@@ -87,8 +89,9 @@ export function toToolCall(event: ToolEvent, cwd: string): ToolCall {
 export default {
   id: "hook-kit.guard",
   async setup(ctx: Context): Promise<void> {
-    const guard = ctx.options.guard;
     const cwd = ctx.location.directory;
+    const option = ctx.options.guard;
+    const guard = typeof option === "string" && option !== "" ? resolve(cwd, option) : undefined;
 
     await ctx.permission.hook("evaluate", (event) => {
       if (event.action === ASK_ACTION) {
@@ -98,7 +101,7 @@ export default {
     });
 
     await ctx.tool.hook("execute.before", async (event) => {
-      if (typeof guard !== "string" || guard === "") {
+      if (guard === undefined) {
         throw new Error('[hook-kit] denied: the plugin option "guard" names no guard binary');
       }
       const verdict = await judge(guard, toToolCall(event, cwd));

@@ -10,11 +10,12 @@ import { makeSandbox } from "./_sandbox.js";
 import { type HkResult, HOOK_KIT_ROOT, runBin, stageBinary, symlinkDeps } from "./_staged.js";
 
 const TOOL_A_RULES = `
-import { cmd, createModule } from "@questi0nm4rk/hook-kit";
+import { cmd, createModule, setsVar } from "@questi0nm4rk/hook-kit";
 
 export default [
   createModule({ id: "tool-a", name: "tool a", events: ["PreToolUse"], matchers: ["Bash"] }, [
     cmd("rm").deny("rm is blocked", "[tool-a]"),
+    setsVar("TOOL_A_ALLOW").deny("only the person sets TOOL_A_ALLOW", "[tool-a]"),
     cmd("echo").argIncludes("blocked-marker").deny("marker is blocked", "[tool-a]"),
   ]),
 ];
@@ -204,6 +205,26 @@ describe("one guard binary from two rule files", () => {
     expect(denied.stdout).toContain('"permissionDecisionReason":"[tool-a] marker is blocked"');
     const allowed = await run(preToolUse("Bash", { command: 'env -S "bash -c" "echo hello"' }));
     expect(allowed).toEqual({ exit: 0, stdout: "", stderr: "" });
+  });
+
+  test("a command that sets a guarded variable is denied in every spelling", async () => {
+    const spellings = [
+      "TOOL_A_ALLOW=1 git commit",
+      "env TOOL_A_ALLOW=1 git commit",
+      "sudo /usr/bin/env -u X TOOL_A_ALLOW=1 git commit",
+      "export TOOL_A_ALLOW=1",
+      "bash -c 'TOOL_A_ALLOW=1 git commit'",
+    ];
+    const outs = await Promise.all(
+      spellings.map((command) => run(preToolUse("Bash", { command }))),
+    );
+    for (const out of outs) {
+      expect(out.stdout).toContain(
+        '"permissionDecisionReason":"[tool-a] only the person sets TOOL_A_ALLOW"',
+      );
+    }
+    const other = await run(preToolUse("Bash", { command: "env OTHER=1 TOOL_A_ALLOWED=1 ls" }));
+    expect(other).toEqual({ exit: 0, stdout: "", stderr: "" });
   });
 
   test("a build without --security is refused", async () => {
