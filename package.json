@@ -77,6 +77,7 @@
   },
   "files": [
     "src/",
+    "adapters/",
     "dist/types/",
     "README.md",
     "LICENSE"
@@ -84,9 +85,9 @@
   "scripts": {
     "typecheck": "tsc --noEmit",
     "lint": "bun run lint:biome && bun run lint:eslint",
-    "lint:biome": "biome check src/ tests/ tests-isolated/ scripts/",
-    "lint:eslint": "bunx --bun eslint src/ tests/ tests-isolated/ scripts/ --max-warnings=0",
-    "lint:fix": "biome check --write src/ tests/ tests-isolated/ scripts/ && bunx --bun eslint src/ tests/ tests-isolated/ scripts/ --fix",
+    "lint:biome": "biome check src/ adapters/ tests/ tests-isolated/ scripts/",
+    "lint:eslint": "bunx --bun eslint src/ adapters/ tests/ tests-isolated/ scripts/ --max-warnings=0",
+    "lint:fix": "biome check --write src/ adapters/ tests/ tests-isolated/ scripts/ && bunx --bun eslint src/ adapters/ tests/ tests-isolated/ scripts/ --fix",
     "test": "bun scripts/check-coverage.ts && bun test tests-isolated/ && bun test examples/adapter-template/tests/",
     "verify": "bun scripts/verify.ts",
     "test:unit": "bun test tests/",

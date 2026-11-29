@@ -93,6 +93,18 @@ The Claude Code adapter also passes events that have no tool (`Stop`, `SubagentS
 The shell `hk` binary never escalates: an `ask` prints `needs review` and exits 1, and the harness decides. Only the Claude Code adapter escalates to a listener. Rules that must never be bypassed belong in the harness's own deny list.
 The known gaps are listed under Status.
 
+### Harnesses
+
+Claude Code's hook events and tool names (`PreToolUse`, `Bash`, `Write`, `Edit`, `Read`) are the vocabulary of every rule. A guard built with `--adapter cc-tools` reads such an event on stdin. Two thin adapters translate for harnesses where hook-kit is the permission system. Both run that same guard binary and have no dependencies:
+
+| Harness | Load | deny | ask |
+| --- | --- | --- | --- |
+| OpenCode 2.x | `"plugins": [{ "package": "<hook-kit>/adapters/opencode", "options": { "guard": "/abs/guard" } }]` in `opencode.json` | the tool call fails with the reason | OpenCode's own permission prompt, with the reason |
+| Pi | `HOOK_KIT_GUARD=/abs/guard pi -e <hook-kit>/adapters/pi/index.ts` | the tool call is blocked with the reason | Pi's confirm dialog; a run without a dialog blocks |
+
+A missing guard, a guard that does not start and an answer nobody can read all deny. `opencode --auto` approves asks, hook-kit's included. With `HOOK_KIT_ASKPASS` set, the guard resolves an ask itself and the harness sees only allow or deny.
+The OpenCode adapter is proven against a live OpenCode 2.3.2 run. The Pi adapter type-checks against Pi 1.7.0's `ExtensionAPI` and is unverified against a live Pi.
+
 Decision log (experimental): set `HOOK_KIT_DECISION_LOG=/path/decisions.jsonl` and `hk` appends one JSON line per decision plus one `kind:"evaluation"` line per call with the final `allow`, `ask` or `deny`, so a dashboard can count allows.
 The same sink is exported as `jsonlDecisionLog(path)` for library use. The line shapes are in [docs/SPEC.md](docs/SPEC.md) under Observability.
 
@@ -118,7 +130,7 @@ Commits include agent-authored work under my identity; design, orchestration and
 
 - **Works:** shell-wrapper `hk` binary; `cmd`, `pipe` and `redirect` rules;
   `deny`, `ask`, `warning` and `note` decisions; state across invocations; escalation spool with a TUI listener; a testing SDK; a Claude Code adapter that passes `Edit`, `Write` and `Read` events to `path()` rules.
-- **Experimental:** the escalation tree (`ask` forwarded up a chain of listeners). Only the Claude Code and raw adapters ship;
+- **Experimental:** the escalation tree (`ask` forwarded up a chain of listeners). Adapters ship for Claude Code, OpenCode and Pi;
   [docs/ADAPTERS.md](docs/ADAPTERS.md) explains how to write one for another harness.
 - **Known gaps:**
   - A bug in a rule or the state store denies the command (fail-closed, `onInternalError`); uncertainty about a command asks instead.

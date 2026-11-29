@@ -665,10 +665,13 @@ async function evaluateInternal(
         // sh -c "$DYN", bash -c "$VAR"; including chained `sudo bash -c "$X"`)
         // surfaces as `wrapped-opaque` — there is no static script to re-parse,
         // so the wrapped-script path below would silently skip it. Escalate per
-        // the security policy instead. Non-shell opaque wrappers (sudo $X) are
-        // a dynamic command, not an inline-shell body — left out of scope.
+        // the security policy instead. So does any other wrapper whose script
+        // shell-ast marks `dynamic-script` (`env -S "$X"`). A dynamic command
+        // (sudo $X) is the cmd() builder's case (SA-01).
         const opaqueShell = chain.find(
-          (u) => u.kind === "wrapped-opaque" && isShellInterpreter(u.wrapper),
+          (u) =>
+            u.kind === "wrapped-opaque" &&
+            (u.reason === "dynamic-script" || isShellInterpreter(u.wrapper)),
         );
         if (opaqueShell?.kind === "wrapped-opaque") {
           const esc = escalate(

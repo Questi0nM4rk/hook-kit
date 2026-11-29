@@ -36,7 +36,13 @@ export default tseslint.config(
 
   // Project-wide language options for type-aware rules.
   {
-    files: ["src/**/*.ts", "tests/**/*.ts", "tests-isolated/**/*.ts", "scripts/**/*.ts"],
+    files: [
+      "src/**/*.ts",
+      "adapters/**/*.ts",
+      "tests/**/*.ts",
+      "tests-isolated/**/*.ts",
+      "scripts/**/*.ts",
+    ],
     languageOptions: {
       parserOptions: {
         // projectService=true is the modern (typescript-eslint 8.x) replacement for project=true.

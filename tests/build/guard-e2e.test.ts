@@ -161,6 +161,17 @@ describe("one guard binary from two rule files", () => {
     });
   });
 
+  test('a script the engine cannot read (env -S "$X") is denied under strict-deny', async () => {
+    const out = await run(preToolUse("Bash", { command: 'env -S "$X"' }));
+    const answer = (
+      JSON.parse(out.stdout) as {
+        hookSpecificOutput: { permissionDecision: string; permissionDecisionReason: string };
+      }
+    ).hookSpecificOutput;
+    expect(answer.permissionDecision).toBe("deny");
+    expect(answer.permissionDecisionReason).toContain("opaque inline-shell body (env");
+  });
+
   test("a build without --security is refused", async () => {
     const build = Bun.spawn(
       ["bun", join(HOOK_KIT_ROOT, "src", "build", "cli.ts"), "build", "x.ts", "--out", "x"],

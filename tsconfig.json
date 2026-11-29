@@ -13,6 +13,7 @@
     "resolveJsonModule": true,
     "skipLibCheck": true,
     "declaration": true,
+    "allowImportingTsExtensions": true,
     "paths": {
       "@/*": ["./src/*"],
       "@questi0nm4rk/hook-kit": ["./src/index.ts"],
@@ -29,6 +30,7 @@
   },
   "include": [
     "src",
+    "adapters",
     "tests",
     "tests-isolated",
     "scripts",

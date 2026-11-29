@@ -1,0 +1,5 @@
+{"tool":"shell","sessionID":"ses_ddb6274fbffeoIcm1itHgdNQLU","agent":"build","messageID":"msg_2249d90aa001Sdq72M0Yr1e7GF","id":"call_d059894915da430e99998c84","input":{"command":"echo hello-probe"}}
+{"tool":"shell","sessionID":"ses_ddb6274fbffeoIcm1itHgdNQLU","agent":"build","messageID":"msg_2249dcbe3001Hyve3l72oO44Fw","id":"call_d1cb0a8535e94e9092572d16","input":{"command":"rm -f nothing-here.txt"}}
+{"tool":"write","sessionID":"ses_ddb6274fbffeoIcm1itHgdNQLU","agent":"build","messageID":"msg_2249dd71a00169trmP44dMcEps","id":"call_3f6f993105c24df1bcef9ce3","input":{"path":"secret.txt","content":"x"}}
+{"tool":"write","sessionID":"ses_ddb6274fbffeoIcm1itHgdNQLU","agent":"build","messageID":"msg_2249ddd490015ncJIm40M0Nfor","id":"call_065848d4ff384e75b7a9512d","input":{"path":"ok.txt","content":"x"}}
+{"tool":"edit","sessionID":"ses_ddb6274fbffeoIcm1itHgdNQLU","agent":"build","messageID":"msg_2249de2c1001EhDe4WB6wwh7kN","id":"call_2cede1bfdfd04e41ae6f1e86","input":{"path":"ok.txt","oldString":"x","newString":"y"}}
