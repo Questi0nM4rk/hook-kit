@@ -7,7 +7,7 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { PassThrough } from "node:stream";
-import { brokerAskpass } from "../../src/escalation/broker.js";
+import { brokerAskpass, listPending, submitDecision } from "../../src/escalation/broker.js";
 import { type AskResponse, createAskRequest } from "../../src/escalation/envelope.js";
 import { runWatchTui } from "../../src/escalation/watch-tui.js";
 import { keysOf } from "../../src/lib/tui.js";
@@ -16,6 +16,8 @@ const POLL_MS = 5;
 const SESSION = "s1";
 const ESC = "\u001B";
 const ENTER = "\r";
+const CTRL_C = "\u0003";
+const CTRL_D = "\u0004";
 
 describe("hook-kit watch", () => {
   let root: string;
@@ -72,7 +74,8 @@ describe("hook-kit watch", () => {
   });
 
   afterEach(async () => {
-    await press("q");
+    // ctrl-c quits from the list and from a reason, so a failed test still ends
+    await press(CTRL_C);
     await watch;
     rmSync(root, { recursive: true, force: true });
   });
@@ -87,11 +90,11 @@ describe("hook-kit watch", () => {
     await shows("no pending requests");
   });
 
-  test("d denies it, and q inside a reason is a letter, not quit", async () => {
+  test("d denies it, and q or Q inside a reason is a letter, not quit", async () => {
     const answer = guardAsks("rm -rf build");
     await shows("rm -rf build");
-    await press(`dquite risky${ENTER}`);
-    expect(await answer).toMatchObject({ decision: "deny", reason: "quite risky" });
+    await press(`dQuite quick${ENTER}`);
+    expect(await answer).toMatchObject({ decision: "deny", reason: "Quite quick" });
   });
 
   test("esc leaves the reason without a decision, and the list stays open", async () => {
@@ -99,8 +102,12 @@ describe("hook-kit watch", () => {
     await shows("touch x");
     await press("a");
     await shows("ALLOW");
-    await press(`no${ESC}`);
+    // Esc and Enter in one chunk reach readline as one meta+return key: the
+    // Enter must not confirm what the Esc cancelled.
+    await press("no");
+    input.write(`${ESC}${ENTER}`);
     await shows("a allow");
+    expect(listPending(SESSION, { root })).toHaveLength(1);
     await press(`d${ENTER}`);
     const response = await answer;
     expect(response.decision).toBe("deny");
@@ -112,10 +119,38 @@ describe("hook-kit watch", () => {
     await shows("echo first");
     const second = guardAsks("echo second");
     await shows("echo second");
-    await press(`jd${ENTER}`);
+    await press(`jkjd${ENTER}`);
     expect((await second).decision).toBe("deny");
-    await press(`a${ENTER}`);
+    await press(`jka${ENTER}`);
     expect((await first).decision).toBe("allow");
+  });
+
+  test("a reason belongs to the request it was opened on, also when that one is answered elsewhere", async () => {
+    const first = guardAsks("echo first");
+    await shows("echo first");
+    const second = guardAsks("echo second");
+    await shows("echo second");
+    await press("a");
+    await shows("ALLOW");
+    const [opened] = listPending(SESSION, { root }).filter(
+      (request) => request.toolInput.command === "echo first",
+    );
+    if (opened === undefined) {
+      throw new Error("the first request is not pending");
+    }
+    submitDecision(SESSION, opened.id, "deny", "someone else", { root });
+    expect((await first).decision).toBe("deny");
+    await press(`mine${ENTER}`);
+    await shows(`${opened.id} was already decided`);
+    expect(listPending(SESSION, { root }).map((r) => r.toolInput.command)).toEqual(["echo second"]);
+    await press(`d${ENTER}`);
+    expect((await second).decision).toBe("deny");
+  });
+
+  test("ctrl-d ends watch", async () => {
+    await shows("no pending requests");
+    await press(CTRL_D);
+    await watch;
   });
 
   test("the frame: title, the request, its details, the key map, parted by blank lines", async () => {

@@ -20,7 +20,13 @@ export interface PendingRow {
 
 export type WatchMode =
   | { readonly kind: "list" }
-  | { readonly kind: "reason"; readonly action: DecideAction; readonly text: string };
+  | {
+      readonly kind: "reason";
+      readonly action: DecideAction;
+      /** The request the action is for: it stays this one when the list moves. */
+      readonly request: AskRequest;
+      readonly text: string;
+    };
 
 /** Everything one frame shows. */
 export interface WatchView {
@@ -53,7 +59,8 @@ const KEY_HELP = [
   "d                deny it",
   "e                escalate it to the parent session",
   "enter            confirm the action, with the reason typed so far",
-  "esc or q         leave the reason, or quit from the list",
+  "esc              leave a reason without a decision",
+  "esc or q         quit, from the list",
   "?                show or hide this help",
 ];
 const REASON_KEYS = "type a reason (optional)   enter confirm   esc cancel";
@@ -162,13 +169,12 @@ function detailLines(req: AskRequest, width: number, now: number, c: boolean): s
   );
 }
 
-function footer(view: WatchView, selected: PendingRow | undefined, c: boolean): string[] {
+function footer(view: WatchView, c: boolean): string[] {
   if (view.mode.kind === "reason") {
-    const target =
-      selected === undefined ? "nothing" : `${selected.request.id} (${selected.request.toolName})`;
+    const { action, request, text } = view.mode;
     return [
-      `${paint(view.mode.action.toUpperCase(), ACTION_ROLE[view.mode.action], c)}${GAP}${target}`,
-      `> ${view.mode.text}_`,
+      `${paint(action.toUpperCase(), ACTION_ROLE[action], c)}${GAP}${request.id} (${request.toolName})`,
+      `> ${text}_`,
       "",
       paint(REASON_KEYS, "muted", c),
     ];
@@ -196,32 +202,56 @@ export function watchFrame(view: WatchView, color: boolean, width: number, now: 
     ...rows,
     ...details,
     "",
-    ...footer(view, selected, color),
+    ...footer(view, color),
   ].join("\n");
+}
+
+function isCtrl(key: PressedKey, name: string): boolean {
+  return key.ctrl === true && key.name === name;
+}
+
+/** An action letter on a highlighted request opens its reason. */
+function openReason(
+  char: string | undefined,
+  request: AskRequest | undefined,
+): WatchMode | undefined {
+  const action = ACTIONS[char ?? ""];
+  return action === undefined || request === undefined
+    ? undefined
+    : { kind: "reason", action, request, text: "" };
 }
 
 type ReasonMode = Extract<WatchMode, { kind: "reason" }>;
 
-/** One key while a reason is typed. Esc leaves the reason and `q` is a letter:
- *  clack reads both as cancel, so `stay` tells the prompt not to end. */
+interface PressedKey {
+  readonly name?: string | undefined;
+  readonly ctrl?: boolean | undefined;
+  readonly meta?: boolean | undefined;
+}
+
+/** One key while a reason is typed. Esc leaves the reason; so does a key that
+ *  arrives glued to an Esc (readline reports Esc then Enter as meta+return),
+ *  which must never confirm what the Esc just cancelled. */
 function typeReason(
   mode: ReasonMode,
   char: string | undefined,
-  key: { readonly name?: string | undefined; readonly ctrl?: boolean | undefined },
-): { readonly mode: WatchMode; readonly stay: boolean; readonly confirm: boolean } {
-  if (key.name === "escape") {
-    return { mode: { kind: "list" }, stay: true, confirm: false };
+  key: PressedKey,
+): { readonly mode: WatchMode; readonly confirm: boolean } {
+  if (key.name === "escape" || key.meta === true) {
+    return { mode: { kind: "list" }, confirm: false };
   }
   if (key.name === "return") {
-    return { mode, stay: false, confirm: true };
+    return { mode, confirm: true };
   }
   if (key.name === "backspace") {
-    return { mode: { ...mode, text: mode.text.slice(0, -1) }, stay: false, confirm: false };
+    // by grapheme, so an emoji goes whole
+    const kept = [...new Intl.Segmenter().segment(mode.text)].slice(0, -1);
+    return { mode: { ...mode, text: kept.map((g) => g.segment).join("") }, confirm: false };
   }
   if (char !== undefined && char >= " " && key.ctrl !== true) {
-    return { mode: { ...mode, text: mode.text + char }, stay: char === "q", confirm: false };
+    return { mode: { ...mode, text: mode.text + char }, confirm: false };
   }
-  return { mode, stay: false, confirm: false };
+  return { mode, confirm: false };
 }
 
 export interface RunWatchTuiOptions {
@@ -238,19 +268,19 @@ export interface RunWatchTuiOptions {
   readonly onFrame?: (plain: string) => void;
 }
 
-/** clack ends a prompt on enter and on a cancel key. `watch` stays open on
- *  both: enter confirms one action, and esc or q only leave the reason. */
+/** clack ends a prompt on enter and on a cancel key (esc, q, Q, ctrl-c).
+ *  `watch` stays open on enter, and on a cancel key pressed while a reason is
+ *  typed: there only ctrl-c quits. */
 class WatchPrompt extends Prompt<undefined> {
-  /** Set by a key that clack reads as cancel but that must not end `watch`. */
-  stay = false;
+  /** Whether the key being handled may end `watch`; set on every key. */
+  quits = true;
 
   protected override _shouldSubmit(): boolean {
     return false;
   }
 
   protected override close(): void {
-    if (this.stay) {
-      this.stay = false;
+    if (this.state === "cancel" && !this.quits) {
       this.state = "active";
       this.redraw();
       return;
@@ -261,6 +291,12 @@ class WatchPrompt extends Prompt<undefined> {
   /** clack redraws on a key; `resize` is its own hook for a redraw without one. */
   redraw(): void {
     this.output.emit("resize");
+  }
+
+  /** Make the key being handled end `watch`, as a cancel key does. */
+  quit(): void {
+    this.quits = true;
+    this.state = "cancel";
   }
 }
 
@@ -325,12 +361,14 @@ export async function runWatchTui(opts: RunWatchTuiOptions = {}): Promise<void> 
     false,
   );
 
-  const decide = (action: DecideAction, reason: string): void => {
-    const row = rows[at];
-    if (row === undefined) {
+  const decide = ({ action, request, text }: ReasonMode): void => {
+    const { sessionId, id } = request;
+    // Another listener may have answered while the reason was typed.
+    if (!listPending(sessionId, root).some((pending) => pending.id === id)) {
+      status = { text: `${id} was already decided`, role: "warn" };
+      refresh();
       return;
     }
-    const { sessionId, id } = row.request;
     if (action === "escalate-up") {
       status = { text: `escalating ${id}`, role: "muted" };
       forwardUp(sessionId, id, root).then(
@@ -346,7 +384,7 @@ export async function runWatchTui(opts: RunWatchTuiOptions = {}): Promise<void> 
       );
       return;
     }
-    const first = submitDecision(sessionId, id, action, reason === "" ? undefined : reason, {
+    const first = submitDecision(sessionId, id, action, text === "" ? undefined : text, {
       ...root,
       by: `tui:pid${String(process.pid)}`,
     });
@@ -365,19 +403,22 @@ export async function runWatchTui(opts: RunWatchTuiOptions = {}): Promise<void> 
   });
 
   prompt.on("key", (char, key) => {
-    if (mode.kind === "list") {
-      const action = ACTIONS[char ?? ""];
-      help = char === "?" ? !help : help;
-      if (action !== undefined && rows.length > 0) {
-        mode = { kind: "reason", action, text: "" };
-        status = undefined;
-      }
+    // readline closes its input on ctrl-d; without this `watch` could not end.
+    if (isCtrl(key, "d")) {
+      prompt.quit();
       return;
     }
+    if (mode.kind === "list") {
+      prompt.quits = true;
+      help = char === "?" ? !help : help;
+      mode = openReason(char, rows[at]?.request) ?? mode;
+      status = mode.kind === "reason" ? undefined : status;
+      return;
+    }
+    prompt.quits = isCtrl(key, "c");
     const typed = typeReason(mode, char, key);
-    prompt.stay = typed.stay;
     if (typed.confirm) {
-      decide(mode.action, mode.text);
+      decide(mode);
     }
     mode = typed.confirm ? { kind: "list" } : typed.mode;
   });
