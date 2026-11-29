@@ -121,6 +121,11 @@ describe("setsVar", () => {
       "set -a; read X <<< 1; git commit": sets,
       "set -eua; for X in 1; do git commit; done": sets,
       "set -o allexport; : ${X:=1}; git commit": sets,
+      // where a script branches, source order is not run order
+      "f() { read X <<< 1; }; set -a; f; printenv X": sets,
+      "set -a; false && set +a; read X <<< 1; printenv X": sets,
+      "set -a; if false; then set +a; fi; read X <<< 1": sets,
+      "for i in 1 2; do read X <<< 1; set -a; done": sets,
       'export "X"+=1': sets,
     };
     expect(await verdicts(rules, Object.keys(cases))).toEqual(cases);

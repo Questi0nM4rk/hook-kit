@@ -50,6 +50,19 @@ const TEXT_TOOLS: ReadonlySet<string> = new Set([
   "echo",
   "printf",
 ]);
+/** Nodes that make a script run in another order than it is written. */
+const BRANCHING = [
+  "FuncDecl",
+  "IfClause",
+  "WhileClause",
+  "ForClause",
+  "CaseClause",
+  "BinaryCmd",
+  "Subshell",
+  "CmdSubst",
+  "CoprocClause",
+] as const;
+
 /** Declaration flags that only show something: `-p` a variable, `-f`/`-F` a function. */
 const SHOWS = /[pfF]/;
 
@@ -252,7 +265,10 @@ class Scan {
  * - `unsure`: a declaration or a launcher option whose word is not a literal
  *   (`export $N=1`, `docker run -e "$SPEC"`), a nameref to the variable, or,
  *   while allexport is on, arithmetic, a sourced file or an inline script
- *   (`set -a; . ./env`, `bash -a -c '…'`).
+ *   (`set -a; . ./env`, `bash -a -c '…'`). "While it is on" follows the
+ *   source order in a straight line of commands; in a script that branches
+ *   (a function, a loop, `&&`, a pipe), allexport turned on anywhere counts
+ *   everywhere.
  *
  * A quiet setter alone sets a shell variable no command inherits: it reaches
  * one only through `export` or allexport, and both are seen here. A file the
@@ -291,7 +307,13 @@ function findsVariable(ast: Ast, name: string, opts: EvalContext["shellAstOpts"]
       scan.quiet.push({ at: node.pos.offset, named: false });
     }
   }
-  const exported = scan.quiet.filter((q) => scan.exportsAt(q.at));
+  // Source order is run order only in a straight line of commands. With a
+  // function, a loop, a conditional, `&&`, a pipe or a subshell in the script,
+  // a setter written before `set -a` may run after it, and a `set +a` may not
+  // run at all: there, allexport turned on anywhere counts everywhere.
+  const straight = BRANCHING.every((type) => findAll(ast, type).length === 0);
+  const anywhere = !straight && scan.switches.some((s) => s.on);
+  const exported = scan.quiet.filter((q) => anywhere || scan.exportsAt(q.at));
   if (scan.sets || exported.some((q) => q.named)) {
     return "sets";
   }
