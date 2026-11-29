@@ -17,7 +17,7 @@ hook-kit ships **infrastructure + primitives**, NOT a rule library. The split:
 | Builder primitives (`cmd`, `path`, `pipe`, `redirect`, `content`, `custom`, `stateful`) | Their own rule set composed from those primitives |
 | Decision vocabulary (`deny`, `ask`, `warning`, `note`) | Policy: when each verb fires |
 | Engine (`evaluate`, inline-shell recursion, merge policy, error annotations) | The hook module(s) registered with the engine |
-| Execution surfaces (`runShell` wrapper + `cc-tools` adapter) | Build invocation (`hook-kit build src/hooks.ts --out dist/hk`) |
+| Execution surfaces (`runShell` wrapper + `cc-tools` adapter) | Build invocation (`hook-kit build src/hooks.ts --out dist/hk --security strict-deny`) |
 | Escalation infrastructure (`askpass` / broker / spool tree / TUI) | When to call `.ask()` and how to wire `HOOK_KIT_ASKPASS` |
 | Typed errors (13 `HookKitError` subclasses, `error` annotation kind) | None (engine catches, annotates, and applies `onInternalError`) |
 
@@ -57,8 +57,9 @@ src/build/        hook-kit CLI: build, broker, watch, subscribe, decide, list
 
 ## Consumption Modes
 
-- **Shell wrapper (default):** `hook-kit build src/hooks.ts --out dist/hk` (adapter defaults to `shell`). The compiled binary is `hk -c "<cmd>"`-shaped. Caller-agnostic.
-- **CC tool-call adapter:** `hook-kit build src/hooks.ts --out dist/hk-cc-tools --adapter cc-tools`. For `Edit`/`Write`/`NotebookEdit`/`Read` events that bypass the shell. Use alongside the shell wrapper.
+- **Shell wrapper (default):** `hook-kit build src/hooks.ts --out dist/hk --security strict-but-asks` (adapter defaults to `shell`; `--security strict-deny|strict-but-asks` is required). The compiled binary is `hk -c "<cmd>"`-shaped. Caller-agnostic.
+- **CC tool-call adapter:** `hook-kit build a/rules.ts b/rules.ts --out dist/guard --adapter cc-tools --security strict-deny`. Reads a Claude Code hook event on stdin: every tool (`Bash` included) and events without a tool (`Stop`, `SubagentStop`). Several rule files give one binary.
+- **OpenCode / Pi:** `adapters/opencode` (plugin) and `adapters/pi` (extension) run that same guard binary and map its answer to the harness; `adapters/guard.ts` is the shared caller.
 - **Library:** import `evaluate` + builders directly, OR `runShell(modules)` for in-process wrapper use.
 
 ## Output Convention (the contract for shell-wrapper mode)

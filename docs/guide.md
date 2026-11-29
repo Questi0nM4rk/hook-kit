@@ -341,7 +341,7 @@ Each `DecisionEventRecord` carries a timestamp, rule id, decision kind, reason, 
 ## CLI reference
 
 ```text
-hook-kit build <entrypoint> --out <path>
+hook-kit build <entrypoint>... --out <path> --security strict-deny|strict-but-asks
                             [--adapter shell|cc-tools]   (default: shell)
                             [--hooks-json <path>] [--binary-command <s>]
                             [--hook-timeout <seconds>]

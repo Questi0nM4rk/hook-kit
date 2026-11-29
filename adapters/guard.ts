@@ -27,7 +27,7 @@ function deny(reason: string): Verdict {
 /** Read the guard's answer. Everything that is not a clean allow, a deny or an
  *  ask is a deny that names what was found: a guard that cannot answer never
  *  lets the call through. */
-export function readVerdict(exitCode: number | null, stdout: string, stderr: string): Verdict {
+function readVerdict(exitCode: number | null, stdout: string, stderr: string): Verdict {
   if (exitCode === DENY_EXIT) {
     return deny(stderr.trim() || "[hook-kit] the guard denied without a reason");
   }

@@ -46,7 +46,7 @@ function withFilePath(
 /** Pi's tool call in Claude Code's vocabulary. Pi's `edit` carries a list of
  *  replacements, so it becomes one Edit call per replacement. A tool with no
  *  Claude Code counterpart keeps its own name and input. */
-export function toToolCalls(event: ToolCallEvent, cwd: string, sessionId: string): ToolCall[] {
+function toToolCalls(event: ToolCallEvent, cwd: string, sessionId: string): ToolCall[] {
   const base = { sessionId, cwd };
   switch (event.toolName) {
     case "bash":

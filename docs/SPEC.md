@@ -335,7 +335,7 @@ The adapter reads CC's hook JSON from stdin and writes CC's hook JSON to stdout.
 | no terminal, no annotations | exit 0, silent | exit 0, silent |
 | no terminal, annotations only | `{hookSpecificOutput:{additionalContext}}` — annotations joined newline-separated, each prefixed `[label] warning\|note: <msg>` | same |
 | `deny` (annotations dropped) | `{hookSpecificOutput:{permissionDecision:"deny",permissionDecisionReason}}` | stderr + exit 2 |
-| `ask` (annotations bundled) | Resolved via askpass → allow (annotations surfaced as `additionalContext`) / deny / harness-ask (annotations bundled into `permissionDecisionReason`) | Resolved via askpass → silent / deny / `additionalContext` |
+| `ask` (annotations bundled) | Resolved via askpass → allow (annotations surfaced as `additionalContext`) / deny / harness-ask (annotations bundled into `permissionDecisionReason`) | Resolved via askpass → silent / deny / harness-ask is a deny with the reason (only PreToolUse can ask) |
 
 Anyone can author additional adapter bins (`hk-cursor-tools`, `hk-opencode-tools`, …) by importing the engine + writing stdin/stdout glue. The shell wrapper remains the primary gate; adapters extend coverage to harness-specific channels.
 
@@ -472,7 +472,7 @@ The envelope JSON Schema is shaped to match Model Context Protocol elicitation r
 ### Build CLI
 
 ```text
-hook-kit build <entrypoint> --out <path>
+hook-kit build <entrypoint>... --out <path> --security strict-deny|strict-but-asks
                             [--adapter shell|cc-tools]   (default: shell)
                             [--target <bun-target>]      (e.g. bun-linux-arm64; default: host)
                             [--hooks-json <path>] [--binary-command <s>]
@@ -511,7 +511,7 @@ my-plugin/
 └── package.json       # depends on @questi0nm4rk/hook-kit
 ```
 
-Build: `hook-kit build src/hooks.ts --out dist/hk`
+Build: `hook-kit build src/hooks.ts --out dist/hk --security strict-but-asks`
 
 Integration depends on the caller. Some patterns:
 
@@ -578,7 +578,7 @@ $ echo $?
 When you also need to gate Claude Code's `Edit` / `Write` / `Read` events:
 
 ```bash
-hook-kit build src/hooks.ts --out dist/hk-cc-tools --adapter cc-tools \
+hook-kit build src/hooks.ts --out dist/hk-cc-tools --adapter cc-tools --security strict-deny \
   --hooks-json hooks/hooks.json --hook-timeout 10
 ```
 

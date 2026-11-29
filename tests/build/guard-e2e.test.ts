@@ -20,13 +20,16 @@ export default [
 `;
 
 const TOOL_B_RULES = `
-import { createModule, custom, deny } from "@questi0nm4rk/hook-kit";
+import { ask, createModule, custom, deny } from "@questi0nm4rk/hook-kit";
 
 export default () => [
   createModule({ id: "tool-b-stop", name: "stop gate", events: ["Stop"] }, [
     custom("stop-gate", (event) =>
       event.raw.stop_hook_active === true ? null : deny("the checks have not run", "[tool-b]"),
     ),
+  ]),
+  createModule({ id: "tool-b-subagent", name: "subagent gate", events: ["SubagentStop"] }, [
+    custom("subagent-gate", () => ask("a person must confirm", "[tool-b]")),
   ]),
   createModule({ id: "tool-b-write", name: "broken", events: ["PreToolUse"], matchers: ["Write"] }, [
     custom("broken", () => {
@@ -124,6 +127,12 @@ describe("one guard binary from two rule files", () => {
       JSON.stringify({ ...BASE, hook_event_name: "Stop", stop_hook_active: true }),
     );
     expect(out).toEqual({ exit: 0, stdout: "", stderr: "" });
+  });
+
+  test("an ask on an event that cannot ask the person is a deny with the reason", async () => {
+    const out = await run(JSON.stringify({ ...BASE, hook_event_name: "SubagentStop" }));
+    expect(out.exit).toBe(2);
+    expect(out.stderr).toBe("[tool-b] a person must confirm\n");
   });
 
   test("a rule that throws denies and names the cause", async () => {

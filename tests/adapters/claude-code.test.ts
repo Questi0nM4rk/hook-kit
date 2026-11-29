@@ -293,16 +293,14 @@ describe("resolveCcOutput — escalate via askpass", () => {
     expect(parsed.hookSpecificOutput.permissionDecisionReason).toContain("[y] note: context info");
   });
 
-  test("askpass returns harness-ask on PostToolUse → degrades to additionalContext", async () => {
+  test("askpass returns harness-ask on PostToolUse → deny with the reason (it cannot ask)", async () => {
     const askpass = stageAskpass("harness-ask");
     const out = await resolveCcOutput(
       outcome({ kind: "ask", reason: "review this" }),
       event("PostToolUse"),
       { askpassPath: askpass },
     );
-    expect(out.exitCode).toBe(0);
-    const parsed = parseCcStdout(out.stdout);
-    expect(parsed.hookSpecificOutput.additionalContext).toContain("review this");
+    expect(out).toEqual({ stdout: "", stderr: "review this\n", exitCode: 2 });
   });
 
   test("HOOK_KIT_ASKPASS unset → CC ask JSON (delegate to harness UI)", async () => {

@@ -22,7 +22,7 @@ The eight invariants the framework enforces. The full version lives in [`docs/SP
 For harnesses with non-shell tool channels, build a companion binary alongside `hk`:
 
 ```bash
-hook-kit build src/hooks.ts --out dist/hk-cc-tools --adapter cc-tools \
+hook-kit build src/hooks.ts --out dist/hk-cc-tools --adapter cc-tools --security strict-deny \
   --hooks-json hooks/hooks.json --hook-timeout 10
 ```
 

@@ -120,9 +120,8 @@ export interface ResolveCcOutputOptions {
  * delegate to decideCcOutput synchronously.
  *
  * harness-ask responses produce CC's native `permissionDecision: "ask"` for
- * PreToolUse, letting CC's UI block indefinitely. For PostToolUse and other
- * events that don't accept "ask", harness-ask degrades to a context message
- * carrying the original reason (per the spec's Escalation table).
+ * PreToolUse, letting CC's UI block indefinitely. PostToolUse and the other
+ * events cannot ask, so there harness-ask is a deny carrying the reason.
  *
  * When non-error annotations accompany the terminal, they bundle into the
  * JSON output:
@@ -207,17 +206,9 @@ function harnessAskOutput(
       exitCode: 0,
     };
   }
-  // PostToolUse / SessionStart / Stop don't accept "ask" — degrade to context.
-  return {
-    stdout: JSON.stringify({
-      hookSpecificOutput: {
-        hookEventName: event.eventName,
-        additionalContext: message,
-      },
-    }),
-    stderr: "",
-    exitCode: 0,
-  };
+  // Only PreToolUse can ask the person. Anywhere else an ask nobody can
+  // answer is a deny with its reason: "cannot ask" never passes.
+  return denyOutput(message, event.eventName);
 }
 
 function annotationsOutput(
