@@ -333,6 +333,7 @@ class CommandRuleBuilder {
         }
 
         let sawUncertain = false;
+        let dynamicWord = false;
         for (const call of findCalls(ast)) {
           const u = unwrapCall(call, ctx.shellAstOpts);
           if (u === null) {
@@ -350,16 +351,9 @@ class CommandRuleBuilder {
             if (isDynamicCommand(u)) {
               // SA-01: the command name is not a literal ($CMD, sudo $CMD,
               // /bin/r*), so it cannot be certified as NOT this rule's target.
-              // A terminal rule escalates per ctx.security.uncertaintyDecision;
-              // escalateUncertain returns null for warning/note rules.
-              const esc = escalateUncertain(
-                decision,
-                ctx.security,
-                `command word is dynamic — cannot verify the "${cfg.command}" rule`,
-              );
-              if (esc !== null) {
-                return esc;
-              }
+              // Keep scanning: a later call that matches for certain decides
+              // first (`$CMD; rm x` is this rule's deny, not an ask).
+              dynamicWord = true;
             }
             continue;
           }
@@ -431,6 +425,18 @@ class CommandRuleBuilder {
         // SA-05/08: a value matcher targeted a dynamic value but nothing
         // definitively matched — escalate for terminal rules (annotation rules
         // stay silent, no severity inversion).
+        if (dynamicWord) {
+          // A terminal rule escalates per ctx.security.uncertaintyDecision;
+          // escalateUncertain returns null for warning/note rules.
+          const esc = escalateUncertain(
+            decision,
+            ctx.security,
+            `command word is dynamic — cannot verify the "${cfg.command}" rule`,
+          );
+          if (esc !== null) {
+            return esc;
+          }
+        }
         if (sawUncertain) {
           const esc = escalateUncertain(
             decision,

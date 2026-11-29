@@ -54,6 +54,11 @@ describe("SA-02 opaque inline-shell body", () => {
     expect(out.terminal?.reason).toContain("command word is dynamic");
   });
 
+  test("a rule's deny in a literal script is not weakened to the ask of a dynamic command beside it", async () => {
+    const out = await runModule({ module: mod(), command: "bash -c '$CMD; rm -rf /'" });
+    expect(out.terminal).toEqual({ kind: "deny", reason: "rm blocked" });
+  });
+
   test("still recurses into a STATIC inline-shell body (regression guard)", async () => {
     const out = await runModule({ module: mod(), command: "bash -c 'rm -rf /'" });
     expect(out.terminal?.kind).toBe("deny");

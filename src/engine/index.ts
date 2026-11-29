@@ -8,6 +8,7 @@ import {
   parse,
   type ResolveFlagsOptions,
   type ShellFile,
+  scriptToParse,
   unwrapDeepParsed,
   WasmLoadError,
   WasmRuntimeError,
@@ -685,7 +686,9 @@ async function evaluateInternal(
           if (esc?.kind === "ask") {
             terminal ??= esc;
           }
-          continue;
+          // No `continue`: a literal script around the opaque layer
+          // (bash -c '$CMD; rm -rf /') is still judged below, so a rule's
+          // deny in it is not weakened to this ask.
         }
         const innerScript = chain.find((u) => u.kind === "wrapped-script");
         if (innerScript?.kind !== "wrapped-script") {
@@ -693,7 +696,9 @@ async function evaluateInternal(
         }
         const synthetic: HookEvent = {
           ...event,
-          toolInput: { ...event.toolInput, command: innerScript.script },
+          // scriptToParse is the text shell-ast itself parsed for this layer:
+          // for `env -S "echo" marker` it is `echo 'marker'`, not just `echo`.
+          toolInput: { ...event.toolInput, command: scriptToParse(innerScript) },
         };
         const inner = await evaluateInternal(synthetic, modules, opts, {
           depth: internal.depth + 1,

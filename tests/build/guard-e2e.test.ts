@@ -15,6 +15,7 @@ import { cmd, createModule } from "@questi0nm4rk/hook-kit";
 export default [
   createModule({ id: "tool-a", name: "tool a", events: ["PreToolUse"], matchers: ["Bash"] }, [
     cmd("rm").deny("rm is blocked", "[tool-a]"),
+    cmd("echo").argIncludes("blocked-marker").deny("marker is blocked", "[tool-a]"),
   ]),
 ];
 `;
@@ -196,6 +197,13 @@ describe("one guard binary from two rule files", () => {
     ).hookSpecificOutput;
     expect(answer.permissionDecision).toBe("deny");
     expect(answer.permissionDecisionReason).toContain("opaque inline-shell body (env");
+  });
+
+  test("words after an env -S string are judged with it", async () => {
+    const denied = await run(preToolUse("Bash", { command: 'env -S "echo" blocked-marker' }));
+    expect(denied.stdout).toContain('"permissionDecisionReason":"[tool-a] marker is blocked"');
+    const allowed = await run(preToolUse("Bash", { command: 'env -S "bash -c" "echo hello"' }));
+    expect(allowed).toEqual({ exit: 0, stdout: "", stderr: "" });
   });
 
   test("a build without --security is refused", async () => {

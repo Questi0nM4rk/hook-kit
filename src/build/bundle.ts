@@ -41,6 +41,10 @@ interface AdapterWiring {
 //
 // Several entrypoints (rule files that separate tools ship) are loaded in the
 // order given and their modules joined into one list for one binary.
+/** How long a rule file's init may take before the guard denies. */
+const LOAD_TIMEOUT_MS = 10_000;
+const MS_PER_S = 1000;
+
 function dynamicLoadAndDispatch(
   entrypoints: readonly string[],
   dispatch: string,
@@ -67,6 +71,11 @@ function dynamicLoadAndDispatch(
     'process.once("beforeExit", () => {',
     '  if (!settled) fail(new Error("the entrypoint never finished loading"));',
     "});",
+    // The same failure when something the init started (a timer, a socket)
+    // keeps the event loop alive: without this the guard would hang.
+    "setTimeout(() => {",
+    `  if (!settled) fail(new Error("the entrypoint did not finish loading in ${String(LOAD_TIMEOUT_MS / MS_PER_S)} s"));`,
+    `}, ${String(LOAD_TIMEOUT_MS)}).unref();`,
     "Promise.all([",
     ...entrypoints.map((e) => `  import(${JSON.stringify(e)}).then(load(${JSON.stringify(e)})),`),
     "]).then(",
